@@ -1,0 +1,73 @@
+import { EventEmitter } from "node:events";
+import type { OmpSessionPort, OmpStartOptions, OmpState } from "./port.js";
+import { RpcClient } from "./rpcClient.js";
+import type { PromptContent } from "./rpcTypes.js";
+import { rpcFrame } from "./rpcTypes.js";
+import { OmpSupervisor, waitForReady } from "./supervisor.js";
+import { waitForPromptCompletion } from "./promptWaiter.js";
+import { hostToolCall, telegramHostTool, type HostToolHandler } from "./telegramHostTool.js";
+
+export class RpcOmpAdapter extends EventEmitter implements OmpSessionPort {
+  readonly backend = "omp" as const;
+  private client: RpcClient | undefined;
+  private hostToolHandler?: HostToolHandler;
+  constructor(private readonly executable: string, private readonly supervisor = new OmpSupervisor(),
+    private readonly inactivityTimeoutMs = 15 * 60_000) {
+    super();
+    supervisor.on("exit", (event) => this.emit("lifecycle", { type: "exit", ...event }));
+    supervisor.on("stderr", (text) => this.emit("errorOutput", text));
+  }
+  async start(options: OmpStartOptions): Promise<OmpState> {
+    const child = await this.supervisor.spawn(this.executable, options);
+    const reader = this.supervisor.reader(child);
+    const ready = await waitForReady(reader, child);
+    if (!ready.supportedProtocolVersions.includes(2)) throw new Error("OMP RPC protocol v2 unavailable");
+    const client = new RpcClient(child.stdin);
+    this.client = client;
+    reader.on("frame", (frame: unknown) => client.accept(rpcFrame.parse(frame)));
+    reader.on("error", (error) => client.fail(error as Error));
+    client.on("event", (event) => { this.emit("event", event); void this.handleHostTool(event); });
+    await client.command("negotiate_protocol", { protocolVersion: 2 });
+    if (this.hostToolHandler) await client.command("set_host_tools", { tools: [telegramHostTool] });
+    return { ...await this.getState(), ...(child.pid === undefined ? {} : { childPid: child.pid }) };
+  }
+  resume(options: OmpStartOptions & { resumeFile: string }): Promise<OmpState> { return this.start(options); }
+  private command(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    if (!this.client) throw new Error("OMP session is not started");
+    return this.client.command(name, args);
+  }
+  setHostToolHandler(handler: HostToolHandler): void { this.hostToolHandler = handler; }
+  private async handleHostTool(event: unknown): Promise<void> {
+    const call = hostToolCall(event); if (!call || !this.client || !this.hostToolHandler) return;
+    try {
+      const text = await this.hostToolHandler(call.arguments);
+      this.client.send({ type: "host_tool_result", id: call.id, result: { content: [{ type: "text", text }] } });
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      this.client.send({ type: "host_tool_result", id: call.id, isError: true, result: { content: [{ type: "text", text }] } });
+    }
+  }
+  async prompt(content: PromptContent[]): Promise<unknown> {
+    const message = content.filter((item): item is string => typeof item === "string").join("\n");
+    const images = content.filter((item): item is Exclude<PromptContent, string> => typeof item !== "string");
+    if (!this.client) throw new Error("OMP session is not started");
+    const completion = waitForPromptCompletion(this.client, this.inactivityTimeoutMs);
+    try {
+      const result = await this.command("prompt", { message, ...(images.length ? { images } : {}) });
+      const invoked = result && typeof result === "object" && "agentInvoked" in result ? result.agentInvoked !== false : true;
+      if (invoked) await completion.promise; else completion.cancel();
+      return result;
+    } catch (error) {
+      completion.cancel(); await this.command("abort").catch(() => undefined); throw error;
+    }
+  }
+  abort(): Promise<unknown> { return this.command("abort"); }
+  async getState(): Promise<OmpState> { return await this.command("get_state") as OmpState; }
+  getMessagesPage(cursor?: string): Promise<unknown> { return this.command("get_messages_page", { ...(cursor ? { cursor } : {}), limit: 50 }); }
+  async switchSession(sessionFile: string): Promise<OmpState> {
+    await this.command("switch_session", { sessionPath: sessionFile });
+    return this.getState();
+  }
+  async newSession(): Promise<OmpState> { await this.command("new_session"); return this.getState(); }
+  async close(): Promise<void> { await this.supervisor.stop(); this.client = undefined; }
+}
