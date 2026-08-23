@@ -1,15 +1,57 @@
 import { rm, stat } from "node:fs/promises";
 import type { CapabilityRepository } from "../persistence/capabilities.js";
-import type { SessionRepository } from "../persistence/sessions.js";
+import type { SessionRepository, TopicSessionRecord } from "../persistence/sessions.js";
+import {
+  inspectProcess, sameProcess, terminateProcessTree, type ProcessIdentity, type ProcessOwnership,
+} from "./processControl.js";
 
-function processMatches(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch { return false; }
+export interface RecoveryProcessControl {
+  inspect(pid: number): Promise<ProcessIdentity | undefined>;
+  terminate(process: ProcessIdentity, graceMs: number): Promise<void>;
 }
 
-export function reconcileSessions(sessions: SessionRepository): void {
+const systemProcesses: RecoveryProcessControl = { inspect: inspectProcess, terminate: terminateProcessTree };
+
+function ownership(record: TopicSessionRecord): ProcessOwnership | undefined {
+  if (record.childPid === null || !record.processStartedAt ||
+      !record.processSessionIdentity || !record.processExecutable || !record.daemonInstanceId) return undefined;
+  return {
+    pid: record.childPid, startedAt: record.processStartedAt,
+    sessionIdentity: record.processSessionIdentity, executable: record.processExecutable,
+    daemonInstanceId: record.daemonInstanceId,
+  };
+}
+
+export async function reconcileSessions(sessions: SessionRepository, daemonInstanceId: string,
+  processes: RecoveryProcessControl = systemProcesses, graceMs = 5_000): Promise<void> {
   for (const session of sessions.running()) {
-    const valid = session.childPid !== null && processMatches(session.childPid);
-    if (!valid) sessions.updateState(session.id, "resumable", null, "Recovered after daemon restart");
+    const expected = ownership(session);
+    if (!expected) {
+      sessions.updateState(session.id, "resumable", null, "Incomplete process ownership after daemon restart");
+      continue;
+    }
+    const sessionIdentity = session.sessionId ?? session.id;
+    if (expected.sessionIdentity !== sessionIdentity) {
+      sessions.updateState(session.id, "resumable", null, "Persisted process owner does not match its session");
+      continue;
+    }
+    const actual = await processes.inspect(expected.pid);
+    if (!actual) {
+      sessions.updateState(session.id, "resumable", null, "Agent process exited before daemon recovery");
+      continue;
+    }
+    if (!sameProcess(actual, expected)) {
+      sessions.updateState(session.id, "resumable", null, "Process ownership mismatch after daemon restart");
+      continue;
+    }
+    const owner = expected.daemonInstanceId === daemonInstanceId ? "current" : "previous";
+    try {
+      await processes.terminate(actual, graceMs);
+      sessions.updateState(session.id, "resumable", null, `Stopped orphan from ${owner} daemon instance`);
+    } catch (error) {
+      sessions.updateState(session.id, "failed", null,
+        `Failed to stop owned orphan: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 }
 

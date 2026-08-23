@@ -8,20 +8,23 @@ const requestSchema = z.object({ operation: z.literal("send_media"), path: z.str
 const mimeByExtension: Record<string, string> = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
   ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4", ".mp3": "audio/mpeg", ".ogg": "audio/ogg" };
 export class OutboundAttachmentSender {
-  constructor(private readonly api: Api) {}
+  constructor(private readonly api: Api, private readonly maxBytes = 50 * 1024 * 1024) {}
   async send(input: unknown, cwd: string, chatId: string, threadId: number): Promise<string> {
     const request = requestSchema.parse(input); const path = isAbsolute(request.path) ? request.path : resolve(cwd, request.path);
     const mime = request.mimeType ?? mimeByExtension[extname(path).toLowerCase()];
     const file = await validateOutbound(path, [cwd], mime);
+    if (file.size > this.maxBytes) throw new Error("Outbound attachment exceeds size limit");
     const options = { message_thread_id: threadId, ...(request.caption ? { caption: request.caption } : {}) };
     const inputFile = new InputFile(file.path);
-    if (file.method === "sendPhoto") await this.api.sendPhoto(chatId, inputFile, options);
-    else if (file.method === "sendAnimation") await this.api.sendAnimation(chatId, inputFile, options);
-    else if (file.method === "sendVideo") await this.api.sendVideo(chatId, inputFile, options);
-    else if (file.method === "sendAudio") await this.api.sendAudio(chatId, inputFile, options);
-    else if (file.method === "sendVoice") await this.api.sendVoice(chatId, inputFile, options);
-    else if (file.method === "sendSticker") await this.api.sendSticker(chatId, inputFile, { message_thread_id: threadId });
-    else await this.api.sendDocument(chatId, inputFile, options);
+    try {
+      if (file.method === "sendPhoto") await this.api.sendPhoto(chatId, inputFile, options);
+      else if (file.method === "sendAnimation") await this.api.sendAnimation(chatId, inputFile, options);
+      else if (file.method === "sendVideo") await this.api.sendVideo(chatId, inputFile, options);
+      else if (file.method === "sendAudio") await this.api.sendAudio(chatId, inputFile, options);
+      else if (file.method === "sendVoice") await this.api.sendVoice(chatId, inputFile, options);
+      else if (file.method === "sendSticker") await this.api.sendSticker(chatId, inputFile, { message_thread_id: threadId });
+      else await this.api.sendDocument(chatId, inputFile, options);
+    } catch { throw new Error("Telegram attachment send failed"); }
     return `Attached ${file.path} (${file.size} bytes, sha256 ${file.sha256})`;
   }
 }

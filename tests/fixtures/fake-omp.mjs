@@ -5,6 +5,7 @@ const lines = createInterface({ input: process.stdin });
 for await (const line of lines) {
   const request = JSON.parse(line);
   let data = null;
+  if (request.type === "negotiate_protocol") data = { protocolVersion: 2 };
   if (request.type === "get_state") data = { sessionId: process.env.FAKE_SESSION_ID ?? "session-1", sessionFile: process.env.FAKE_SESSION_FILE ?? "session.jsonl" };
   if (request.type === "prompt") {
     console.log(JSON.stringify({ type: "agent_start" }));

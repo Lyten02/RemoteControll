@@ -9,8 +9,9 @@ const envelope = (text: string, threadId = 1): InboundEnvelope => ({
 });
 const record = (id: string) => ({ id, chatId: "-1001", threadId: Number(id.replace(/\D/g, "")) || 1,
   projectId: "p", sessionId: null, sessionFile: null, title: id, state: "new" as const,
-  backend: null, model: null, thinking: "medium", maxTime: 1_000,
-  childPid: null, lastActivity: 1, lastError: null });
+  model: null, thinking: "medium", maxTime: 1_000, childPid: null,
+  processStartedAt: null, processSessionIdentity: null, processExecutable: null,
+  daemonInstanceId: null, lastActivity: 1, lastError: null });
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 it("starts one agent for simultaneous first messages in the same topic", async () => {
@@ -54,11 +55,16 @@ it("keeps messages ordered inside one topic", async () => {
   await controller.start(record("topic1"), options("topic1"));
   const first = controller.accept("topic1", [envelope("first")]);
   await tick();
-  await expect(controller.accept("topic1", [envelope("second")])).resolves.toBe("queued");
+  await expect(controller.accept("topic1", [envelope("second")], { ...options("topic1"), queueId: "second" }))
+    .resolves.toBe("queued");
+  await expect(controller.accept("topic1", [envelope("third")], { ...options("topic1"), queueId: "third" }))
+    .resolves.toBe("queued");
+  expect(controller.removeQueued("topic1", "second")).toBe(true);
+  expect(controller.removeQueued("topic1", "missing")).toBe(false);
   expect(prompts).toHaveLength(1);
   releaseFirst(); await first; await tick();
   expect(prompts[0]).toContain("first");
-  expect(prompts[1]).toContain("second");
+  expect(prompts[1]).toContain("third");
 });
 
 it("processes one hundred independent topics concurrently", async () => {

@@ -4,7 +4,7 @@ export type AttachmentKind = "photo" | "document" | "audio" | "video" | "voice" 
   "sticker_static" | "sticker_animated" | "sticker_video";
 export interface InboundAttachment {
   kind: AttachmentKind; fileId: string; fileUniqueId: string; size?: number; mime?: string;
-  filename?: string; width?: number; height?: number; duration?: number;
+  filename?: string; localPath?: string; width?: number; height?: number; duration?: number;
 }
 export interface MessageReference {
   messageId: number; text?: string; caption?: string; sender?: Pick<User, "id" | "first_name" | "username">;

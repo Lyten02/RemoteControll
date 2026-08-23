@@ -14,12 +14,12 @@ async function setSecurePermissions(path: string): Promise<void> {
     await chmod(path, 0o600);
     return;
   }
-  const { stdout } = await execFileAsync("powershell.exe", [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-    "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-  ], { encoding: "utf8", windowsHide: true });
+  const { stdout } = await execFileAsync("whoami.exe", ["/user", "/fo", "csv", "/nh"],
+    { encoding: "utf8", windowsHide: true });
+  const sid = stdout.match(/"(S-[^"]+)"\s*$/)?.[1];
+  if (!sid) throw new Error("Unable to determine the current Windows user SID");
   await execFileAsync("icacls.exe", [
-    path, "/inheritance:r", "/grant:r", `*${stdout.trim()}:(F)`,
+    path, "/inheritance:r", "/grant:r", `*${sid}:(F)`,
   ], { windowsHide: true });
 }
 
@@ -63,7 +63,7 @@ it("rejects a Telegram token stored in config.json", async () => {
   await setSecurePermissions(configPath);
   process.env.DATA_DIR = dataDir;
   await expect(loadConfig()).rejects.toThrow("TELEGRAM_BOT_TOKEN");
-});
+}, 15_000);
 
 it("accepts a configuration file restricted to the service account", async () => {
   const directory = await mkdtemp(join(tmpdir(), "omp-config-secure-"));
@@ -71,7 +71,7 @@ it("accepts a configuration file restricted to the service account", async () =>
   await writeFile(configPath, "{}");
   await setSecurePermissions(configPath);
   await expect(assertSecureConfigFile(configPath)).resolves.toBeUndefined();
-});
+}, 15_000);
 
 it("rejects a configuration file readable by broad principals", async () => {
   const directory = await mkdtemp(join(tmpdir(), "omp-config-unsafe-"));
@@ -79,4 +79,4 @@ it("rejects a configuration file readable by broad principals", async () => {
   await writeFile(configPath, "{}");
   await setUnsafePermissions(configPath);
   await expect(assertSecureConfigFile(configPath)).rejects.toThrow("permissions are unsafe");
-});
+}, 15_000);

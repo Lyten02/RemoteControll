@@ -47,6 +47,82 @@ const migrations = [
     WHEN session_file IS NOT NULL THEN 'omp'
     ELSE NULL
   END;`,
+  `ALTER TABLE topic_sessions ADD COLUMN process_started_at TEXT;
+  ALTER TABLE topic_sessions ADD COLUMN process_backend TEXT CHECK(process_backend IN ('omp','codex'));
+  ALTER TABLE topic_sessions ADD COLUMN process_session_identity TEXT;
+  ALTER TABLE topic_sessions ADD COLUMN process_executable TEXT;
+  ALTER TABLE topic_sessions ADD COLUMN daemon_instance_id TEXT;`,
+  `UPDATE topic_sessions SET max_time = 86400000 WHERE max_time = 3600000;`,
+  `ALTER TABLE topic_sessions RENAME TO topic_sessions_legacy;
+  CREATE TABLE topic_sessions (
+    id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, thread_id INTEGER NOT NULL, project_id TEXT NOT NULL,
+    session_id TEXT, session_file TEXT, title TEXT NOT NULL, state TEXT NOT NULL,
+    model TEXT, thinking TEXT NOT NULL, approval_mode TEXT NOT NULL, max_time INTEGER NOT NULL,
+    child_pid INTEGER, last_activity INTEGER NOT NULL, last_error TEXT,
+    backend TEXT CHECK(backend IS NULL OR backend = 'omp'), process_started_at TEXT,
+    process_backend TEXT CHECK(process_backend IS NULL OR process_backend = 'omp'),
+    process_session_identity TEXT, process_executable TEXT, daemon_instance_id TEXT,
+    UNIQUE(chat_id, thread_id), FOREIGN KEY(project_id) REFERENCES projects(id)
+  );
+  INSERT INTO topic_sessions (
+    id, chat_id, thread_id, project_id, session_id, session_file, title, state, model, thinking,
+    approval_mode, max_time, child_pid, last_activity, last_error, backend, process_started_at,
+    process_backend, process_session_identity, process_executable, daemon_instance_id
+  )
+  SELECT id, chat_id, thread_id, project_id, session_id, session_file, title,
+    CASE WHEN backend = 'codex' OR session_file LIKE 'codex:%' THEN 'archived' ELSE state END,
+    model, thinking, approval_mode, max_time,
+    CASE WHEN backend = 'codex' OR session_file LIKE 'codex:%' THEN NULL ELSE child_pid END,
+    last_activity, last_error,
+    CASE WHEN backend = 'omp' THEN 'omp' ELSE NULL END,
+    CASE WHEN backend = 'codex' OR session_file LIKE 'codex:%' THEN NULL ELSE process_started_at END,
+    CASE WHEN process_backend = 'omp' AND backend IS NOT 'codex'
+      AND (session_file IS NULL OR session_file NOT LIKE 'codex:%') THEN 'omp' ELSE NULL END,
+    CASE WHEN backend = 'codex' OR session_file LIKE 'codex:%' THEN NULL ELSE process_session_identity END,
+    CASE WHEN backend = 'codex' OR session_file LIKE 'codex:%' THEN NULL ELSE process_executable END,
+    CASE WHEN backend = 'codex' OR session_file LIKE 'codex:%' THEN NULL ELSE daemon_instance_id END
+  FROM topic_sessions_legacy;
+  DROP TABLE topic_sessions_legacy;`,
+  `ALTER TABLE topic_sessions RENAME TO topic_sessions_omp_legacy;
+  CREATE TABLE topic_sessions (
+    id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, thread_id INTEGER NOT NULL, project_id TEXT NOT NULL,
+    session_id TEXT, session_file TEXT, title TEXT NOT NULL, state TEXT NOT NULL,
+    model TEXT, thinking TEXT NOT NULL, approval_mode TEXT NOT NULL, max_time INTEGER NOT NULL,
+    child_pid INTEGER, created_at INTEGER NOT NULL, last_activity INTEGER NOT NULL, last_error TEXT,
+    process_started_at TEXT, process_session_identity TEXT, process_executable TEXT, daemon_instance_id TEXT,
+    UNIQUE(chat_id, thread_id), FOREIGN KEY(project_id) REFERENCES projects(id)
+  );
+  INSERT INTO topic_sessions (
+    id, chat_id, thread_id, project_id, session_id, session_file, title, state, model, thinking,
+    approval_mode, max_time, child_pid, created_at, last_activity, last_error, process_started_at,
+    process_session_identity, process_executable, daemon_instance_id
+  )
+  SELECT id, chat_id, thread_id, project_id, session_id, session_file, title, state, model, thinking,
+    approval_mode, max_time, child_pid, last_activity, last_activity, last_error, process_started_at,
+    process_session_identity, process_executable, daemon_instance_id
+  FROM topic_sessions_omp_legacy;
+  DROP TABLE topic_sessions_omp_legacy;`,
+  `CREATE TABLE scheduled_tasks (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, schedule_json TEXT NOT NULL, timezone TEXT NOT NULL,
+    title_template TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    next_run_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE scheduled_task_targets (
+    task_id TEXT NOT NULL, project_id TEXT NOT NULL, prompt TEXT NOT NULL,
+    PRIMARY KEY(task_id, project_id),
+    FOREIGN KEY(task_id) REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(project_id) REFERENCES projects(id)
+  );
+  CREATE TABLE scheduled_task_runs (
+    task_id TEXT NOT NULL, project_id TEXT NOT NULL, due_at INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('completed','failed')), topic_session_id TEXT,
+    error TEXT, finished_at INTEGER NOT NULL,
+    PRIMARY KEY(task_id, project_id, due_at),
+    FOREIGN KEY(task_id) REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(project_id) REFERENCES projects(id)
+  );
+  CREATE INDEX scheduled_tasks_due ON scheduled_tasks(enabled, next_run_at);`,
+  `ALTER TABLE scheduled_tasks ADD COLUMN catch_up INTEGER NOT NULL DEFAULT 1 CHECK(catch_up IN (0,1));`,
 ];
 
 export function migrate(db: Database.Database): void {

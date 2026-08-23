@@ -10,9 +10,20 @@ it("formats models without exposing raw JSON", () => {
   const item = formatModels(JSON.stringify({ models: [{ name: "GPT <Sol>", selector: "openai/sol", contextWindow: 1_000_000, input: ["text", "image"] }] }));
   expect(item.text).toContain("GPT &lt;Sol&gt;"); expect(item.text).toContain("1000K"); expect(item.text).not.toContain('"models"');
 });
-it("formats usage while omitting account metadata", () => {
-  const raw = JSON.stringify({ reports: [{ provider: "p", limits: [{ label: "7 days", amount: { used: 12, remaining: 88, usedFraction: 0.12 } }], metadata: { email: "secret@example.com", accountId: "secret" } }] });
-  const item = formatUsage(raw); expect(item.text).toContain("12% использовано"); expect(item.text).not.toContain("secret");
+it("formats usage with reset date, countdown, window, and safe plan details", () => {
+  const now = Date.UTC(2026, 7, 22, 12);
+  const raw = JSON.stringify({ generatedAt: now - 60_000, reports: [{ provider: "openai-codex", limits: [{
+    label: "7 days", window: { durationMs: 604_800_000, resetsAt: now + 2 * 86_400_000 + 3 * 3_600_000 },
+    amount: { used: 12, remaining: 88, usedFraction: 0.12 }, status: "ok",
+  }], metadata: { planType: "pro", email: "secret@example.com", accountId: "secret" } }] });
+  const item = formatUsage(raw, now);
+  expect(item.text).toContain("openai-codex · тариф pro");
+  expect(item.text).toContain("12% использовано · 88% осталось");
+  expect(item.text).toContain("Период: 7 дн.");
+  expect(item.text).toContain("Сброс:");
+  expect(item.text).toContain("(через 2 дн. 3 ч.)");
+  expect(item.text).toContain("Данные обновлены:");
+  expect(item.text).not.toContain("secret");
 });
 it("keeps stats under Telegram message size", () => {
   const item = formatStats(JSON.stringify({ sessions: 5, tokens: 10, huge: "x".repeat(10_000) }));

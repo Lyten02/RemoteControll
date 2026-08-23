@@ -24,6 +24,13 @@ class FakeWebSocket {
 }
 
 async function tick(): Promise<void> { await new Promise((resolve) => setTimeout(resolve, 10)); }
+async function waitForSent(socket: FakeWebSocket, count: number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (socket.sent.length >= count) return;
+    await tick();
+  }
+  throw new Error(`Timed out waiting for ${count} collab frames`);
+}
 
 it("shares the active OMP session with compatible encrypted collab frames", async () => {
   const original = globalThis.WebSocket; Object.assign(globalThis, { WebSocket: FakeWebSocket }); FakeWebSocket.instances = [];
@@ -44,7 +51,7 @@ it("shares the active OMP session with compatible encrypted collab frames", asyn
     const secret = Buffer.from(secretText!, "base64url"); expect(secret).toHaveLength(48);
     const key = await webcrypto.subtle.importKey("raw", secret.subarray(0, 32), "AES-GCM", false, ["encrypt", "decrypt"]);
     const hello = { t: "hello", proto: 3, name: "Browser guest", writeToken: secret.subarray(32).toString("base64url") };
-    socket.receive(pack(7, await seal(key, hello))); await tick();
+    socket.receive(pack(7, await seal(key, hello))); await waitForSent(socket, 2);
     const decoded = await Promise.all(socket.sent.map(async (wire) => open(key, unpack(wire)!.payload) as Promise<Record<string, unknown>>));
     expect(decoded.some((frame) => frame.t === "welcome" && frame.entryCount === 1)).toBe(true);
     expect(decoded.some((frame) => frame.t === "snapshot-chunk")).toBe(true);
@@ -73,7 +80,7 @@ it("shares a freshly created OMP session before its lazy JSONL file exists", asy
     const key = await webcrypto.subtle.importKey("raw", secret.subarray(0, 32), "AES-GCM", false, ["encrypt", "decrypt"]);
     FakeWebSocket.instances[0]!.receive(pack(4, await seal(key,
       { t: "hello", proto: 3, name: "Guest", writeToken: secret.subarray(32).toString("base64url") })));
-    await tick();
+    await waitForSent(FakeWebSocket.instances[0]!, 1);
     const frames = await Promise.all(FakeWebSocket.instances[0]!.sent.map(async (wire) =>
       open(key, unpack(wire)!.payload) as Promise<Record<string, unknown>>));
     const welcome = frames.find((frame) => frame.t === "welcome");
@@ -123,4 +130,4 @@ it("sends a QR image and both live-chat links in the current topic", async () =>
   expect(captions[0]).toContain("https://my.omp.sh/#room.secret");
   expect(captions[0]).toContain('omp join "room.secret"');
   await command.execute(context as never, "stop"); expect(collab.stop).toHaveBeenCalledWith("-100:9");
-});
+}, 15_000);

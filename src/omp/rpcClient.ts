@@ -23,13 +23,17 @@ export class RpcClient extends EventEmitter {
     });
   }
   send(frame: Record<string, unknown>): void {
-    this.input.write(`${JSON.stringify(frame)}\n`, (error) => { if (error) this.emit("error", error); });
+    this.input.write(`${JSON.stringify(frame)}\n`, (error) => {
+      if (!error) return;
+      this.fail(error);
+      this.emit("transportError", error);
+    });
   }
 
   accept(frame: RpcFrame): void {
     if (frame.type !== "response" || typeof frame.id !== "string") { this.emit("event", frame); return; }
     const pending = this.pending.get(frame.id);
-    if (!pending) { this.emit("error", new Error(`Unknown response id ${frame.id}`)); return; }
+    if (!pending) { this.emit("lateResponse", frame); return; }
     this.pending.delete(frame.id);
     if (frame.success) pending.resolve(frame.data);
     else pending.reject(new Error(`OMP command failed: ${JSON.stringify(frame.error)}`));

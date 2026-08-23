@@ -1,4 +1,4 @@
-import { latestAssistantText } from "../../src/omp/assistantText.js";
+import { latestAssistantText, latestAssistantTextAcrossPages } from "../../src/omp/assistantText.js";
 
 it("returns the latest assistant text and skips tool calls", () => {
   const payload = { messages: [
@@ -11,4 +11,39 @@ it("returns the latest assistant text and skips tool calls", () => {
 });
 it("returns undefined when completion has no text", () => {
   expect(latestAssistantText({ messages: [{ role: "assistant", content: [{ type: "toolCall" }] }] })).toBeUndefined();
+});
+
+it("returns the latest assistant text from the final message page", async () => {
+  const pages = new Map<string | undefined, unknown>([
+    [undefined, {
+      messages: [{ role: "assistant", content: [{ type: "text", text: "old response" }] }],
+      nextCursor: "page-2",
+    }],
+    ["page-2", {
+      messages: [
+        { role: "user", content: [{ type: "text", text: "new request" }] },
+        { role: "assistant", content: [{ type: "text", text: "translated plan" }] },
+        { role: "assistant", content: [{ type: "text", text: "translation complete" }] },
+      ],
+    }],
+  ]);
+  const requested: Array<string | undefined> = [];
+
+  const text = await latestAssistantTextAcrossPages((cursor) => {
+    requested.push(cursor);
+    return Promise.resolve(pages.get(cursor));
+  });
+
+  expect(text).toBe("translated plan\n\ntranslation complete");
+  expect(requested).toEqual([undefined, "page-2"]);
+});
+
+it("stops when the message API repeats a cursor", async () => {
+  const getPage = jest.fn(() => Promise.resolve({
+    messages: [{ role: "assistant", content: [{ type: "text", text: "response" }] }],
+    nextCursor: "same",
+  }));
+
+  await expect(latestAssistantTextAcrossPages(getPage)).resolves.toBe("response\n\nresponse");
+  expect(getPage).toHaveBeenCalledTimes(2);
 });

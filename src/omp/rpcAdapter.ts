@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { OmpSessionPort, OmpStartOptions, OmpState } from "./port.js";
+import type { OmpSessionPort, OmpStartOptions, OmpState, ProcessLifecycleHandler } from "./port.js";
 import { RpcClient } from "./rpcClient.js";
 import type { PromptContent } from "./rpcTypes.js";
 import { rpcFrame } from "./rpcTypes.js";
@@ -8,26 +8,33 @@ import { waitForPromptCompletion } from "./promptWaiter.js";
 import { hostToolCall, telegramHostTool, type HostToolHandler } from "./telegramHostTool.js";
 
 export class RpcOmpAdapter extends EventEmitter implements OmpSessionPort {
-  readonly backend = "omp" as const;
   private client: RpcClient | undefined;
   private hostToolHandler?: HostToolHandler;
+  private processHandler?: ProcessLifecycleHandler;
   constructor(private readonly executable: string, private readonly supervisor = new OmpSupervisor(),
-    private readonly inactivityTimeoutMs = 15 * 60_000) {
+    private readonly inactivityTimeoutMs = 30 * 60_000) {
     super();
     supervisor.on("exit", (event) => this.emit("lifecycle", { type: "exit", ...event }));
     supervisor.on("stderr", (text) => this.emit("errorOutput", text));
   }
   async start(options: OmpStartOptions): Promise<OmpState> {
     const child = await this.supervisor.spawn(this.executable, options);
+    if (child.pid === undefined) throw new Error("OMP process has no PID");
+    await this.processHandler?.({ type: "spawn", pid: child.pid });
+    child.once("exit", () => { void this.processHandler?.({ type: "exit", pid: child.pid! }); });
     const reader = this.supervisor.reader(child);
     const ready = await waitForReady(reader, child);
     if (!ready.supportedProtocolVersions.includes(2)) throw new Error("OMP RPC protocol v2 unavailable");
+    reader.configureLimits(ready.maxFrameBytes, ready.maxReassembledFrameBytes);
     const client = new RpcClient(child.stdin);
     this.client = client;
     reader.on("frame", (frame: unknown) => client.accept(rpcFrame.parse(frame)));
     reader.on("error", (error) => client.fail(error as Error));
     client.on("event", (event) => { this.emit("event", event); void this.handleHostTool(event); });
-    await client.command("negotiate_protocol", { protocolVersion: 2 });
+    client.on("transportError", (error: Error) => this.emit("errorOutput", error.message));
+    const negotiated = await client.command("negotiate_protocol", { protocolVersion: 2 });
+    if (!negotiated || typeof negotiated !== "object" || !("protocolVersion" in negotiated) ||
+      negotiated.protocolVersion !== 2) throw new Error("OMP RPC protocol v2 negotiation failed");
     if (this.hostToolHandler) await client.command("set_host_tools", { tools: [telegramHostTool] });
     return { ...await this.getState(), ...(child.pid === undefined ? {} : { childPid: child.pid }) };
   }
@@ -37,6 +44,7 @@ export class RpcOmpAdapter extends EventEmitter implements OmpSessionPort {
     return this.client.command(name, args);
   }
   setHostToolHandler(handler: HostToolHandler): void { this.hostToolHandler = handler; }
+  setProcessLifecycleHandler(handler: ProcessLifecycleHandler): void { this.processHandler = handler; }
   private async handleHostTool(event: unknown): Promise<void> {
     const call = hostToolCall(event); if (!call || !this.client || !this.hostToolHandler) return;
     try {
@@ -70,4 +78,5 @@ export class RpcOmpAdapter extends EventEmitter implements OmpSessionPort {
   }
   async newSession(): Promise<OmpState> { await this.command("new_session"); return this.getState(); }
   async close(): Promise<void> { await this.supervisor.stop(); this.client = undefined; }
+  async forceClose(): Promise<void> { await this.supervisor.forceStop(); this.client = undefined; }
 }

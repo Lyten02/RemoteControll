@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 .data/
+.sessions/
 .env
 *.db
 *.db-shm

@@ -1,0 +1,63 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createE2eRuntime, type E2eRuntime } from "./harness.js";
+import { safeMirrorDirectory } from "../../src/persistence/sessionMirror.js";
+
+let runtime: E2eRuntime | undefined;
+afterEach(async () => { await runtime?.close(); runtime = undefined; });
+
+it("rejects unauthorized and foreign-chat commands before project, topic, or session mutation", async () => {
+  runtime = await createE2eRuntime();
+  await runtime.update("/newchat p Forbidden", { user: 2 });
+  await runtime.update("/newchat p Foreign", { chat: -2002 });
+  expect(runtime.api.calls.filter((call) => call.method === "createForumTopic")).toHaveLength(0);
+  expect(runtime.sessions.listProject("p")).toHaveLength(0);
+});
+
+it("creates a topic and completes the real OMP RPC turn before forwarding and mirroring", async () => {
+  runtime = await createE2eRuntime();
+  await runtime.update("/newchat p Main");
+  const row = runtime.sessions.byTopic("-1001", 50); expect(row).toBeDefined();
+  expect(runtime.api.calls.some((call) => call.method === "createForumTopic")).toBe(true);
+  const panel = runtime.api.calls.find((call) => call.method === "sendMessage" &&
+    String(call.payload.text).includes("Управление темой"));
+  expect(panel?.payload.message_thread_id).toBe(50);
+  expect(JSON.stringify(panel?.payload.reply_markup)).toContain("topic:status");
+  await runtime.update("hello", { thread: 50 });
+  await runtime.waitFor(() => runtime!.api.calls.some((call) => call.method === "sendMessage" && call.payload.text === "E2E answer"));
+  const completed = runtime.sessions.find("-1001:50");
+  expect(completed).toMatchObject({ state: "idle", sessionId: "omp-1" });
+  await runtime.waitForAsync(async () => Promise.all([
+    readFile(join(runtime!.mirrorRoot, safeMirrorDirectory("-1001:50"), "messages.jsonl"), "utf8"),
+    readFile(join(runtime!.mirrorRoot, "index.json"), "utf8"),
+  ]).then(([messages]) => messages.trim().length > 0, () => false));
+  const answer = runtime.api.calls.find((call) => call.method === "sendMessage" && call.payload.text === "E2E answer");
+  expect(answer?.payload.message_thread_id).toBe(50);
+  const directory = join(runtime.mirrorRoot, safeMirrorDirectory("-1001:50"));
+  const metadata = JSON.parse(await readFile(join(directory, "metadata.json"), "utf8")) as {
+    chatId: string; threadId: number; ompSessionId: string; lifecycleState: string;
+  };
+  const messages = (await readFile(join(directory, "messages.jsonl"), "utf8")).trim().split("\n")
+    .map((line) => JSON.parse(line) as { role: string });
+  expect(metadata).toMatchObject({ chatId: "-1001", threadId: 50, ompSessionId: "omp-1", lifecycleState: "idle" });
+  expect(messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+  const log = await readFile(join(runtime.root, "omp-1.log"), "utf8");
+  expect(log.indexOf('"event":"ack"')).toBeLessThan(log.indexOf('"event":"terminal"'));
+});
+
+it("keeps messages isolated by chat and topic across independent OMP child processes", async () => {
+  runtime = await createE2eRuntime();
+  await runtime.update("/newchat p One"); await runtime.update("/newchat p Two");
+  await runtime.update("only-one", { thread: 50 }); await runtime.update("only-two", { thread: 51 });
+  await runtime.waitFor(() => runtime!.sessions.find("-1001:50")?.state === "idle" &&
+    runtime!.sessions.find("-1001:51")?.state === "idle" &&
+    runtime!.api.calls.filter((call) => call.method === "sendMessage" && call.payload.text === "E2E answer").length === 2);
+  const first = await readFile(join(runtime.root, "omp-1.log"), "utf8");
+  const second = await readFile(join(runtime.root, "omp-2.log"), "utf8");
+  expect(first).toContain("only-one"); expect(first).not.toContain("only-two");
+  expect(second).toContain("only-two"); expect(second).not.toContain("only-one");
+  const before = first.length + second.length;
+  await runtime.update("foreign", { chat: -2002, thread: 50 });
+  expect((await readFile(join(runtime.root, "omp-1.log"), "utf8")).length +
+    (await readFile(join(runtime.root, "omp-2.log"), "utf8")).length).toBe(before);
+});

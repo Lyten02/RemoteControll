@@ -16,6 +16,9 @@ for (const file of await sourceFiles("src")) {
   const content = await readFile(file, "utf8");
   const lines = content === "" ? 0 : content.split(/\r?\n/).length;
   if (lines > 150) failures.push(`${relative(".", file)}: ${lines}`);
+  const imports = content.match(/^import\b/gm)?.length ?? 0;
+  const isCompositionRoot = relative(".", file).replaceAll("\\", "/") === "src/main.ts";
+  if (imports > 15 && !isCompositionRoot) failures.push(`${relative(".", file)}: ${imports} static dependencies`);
 }
 if (failures.length) {
   console.error(failures.join("\n"));

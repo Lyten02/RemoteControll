@@ -4,6 +4,7 @@ import { extname } from "node:path";
 import { JsonLineReader } from "./framing.js";
 import type { OmpStartOptions } from "./port.js";
 import { readyFrame } from "./rpcTypes.js";
+import { forceProcessTree } from "../application/processControl.js";
 
 function duration(milliseconds: number): string { return `${Math.max(1, Math.ceil(milliseconds / 1000))}s`; }
 export function ompArguments(options: OmpStartOptions): string[] {
@@ -30,17 +31,19 @@ export class OmpSupervisor extends EventEmitter {
   }
   async stop(graceMs = 5_000): Promise<void> {
     const child = this.child;
-    if (!child || child.exitCode !== null) return;
+    if (!child || child.exitCode !== null || child.pid === undefined) return;
     child.stdin.end();
     const exited = once(child, "exit").then(() => true);
-    if (await Promise.race([exited, new Promise<false>((r) => setTimeout(() => r(false), graceMs))])) return;
-    if (process.platform === "win32") {
-      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { shell: false, windowsHide: true });
-      await once(killer, "exit");
-    } else {
-      process.kill(-(child.pid ?? 0), "SIGTERM");
-    }
-    await once(child, "exit");
+    if (await Promise.race([exited, new Promise<false>((resolve) => setTimeout(() => resolve(false), graceMs))])) return;
+    await forceProcessTree(child.pid);
+    if (child.exitCode === null) await exited;
+  }
+  async forceStop(): Promise<void> {
+    const child = this.child;
+    if (!child || child.exitCode !== null || child.pid === undefined) return;
+    const exited = once(child, "exit");
+    await forceProcessTree(child.pid);
+    if (child.exitCode === null) await exited;
   }
   reader(child: ChildProcessWithoutNullStreams): JsonLineReader { return new JsonLineReader(child.stdout); }
 }

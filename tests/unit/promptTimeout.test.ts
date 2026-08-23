@@ -19,6 +19,6 @@ it("allows long-running tools more time than their normal command timeout", () =
     telegramBotToken: "token", ownerUserId: "1", telegramChatId: "-1001",
     workspaceRoots: ["C:/Projects"], dataDir: ".data",
   });
-  expect(config.rpcInactivityTimeoutMs).toBe(15 * 60_000);
-  expect(config.rpcInactivityTimeoutMs).toBeGreaterThan(120_000);
+  expect(config.rpcInactivityTimeoutMs).toBe(30 * 60_000);
+  expect(config.defaultMaxTime).toBe(24 * 60 * 60_000);
 });

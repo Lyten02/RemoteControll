@@ -1,93 +1,100 @@
 import { EventEmitter } from "node:events";
-import type { OmpSessionPort, OmpStartOptions, OmpState } from "../omp/port.js";
+import { hasSessionIdentity, type OmpSessionPort, type OmpStartOptions, type OmpState } from "../omp/port.js";
 import type { PromptContent } from "../omp/rpcTypes.js";
 import type { SessionRepository, TopicSessionRecord } from "../persistence/sessions.js";
 import type { InboundEnvelope } from "../telegram/inboundEnvelope.js";
-import { buildPromptEnvelope } from "./promptEnvelope.js";
-import { latestAssistantText } from "../omp/assistantText.js";
-interface ActiveSession { port: OmpSessionPort; record: TopicSessionRecord; cwd: string; queue: PromptContent[][]; streaming: boolean }
-export interface SessionActivationOptions extends OmpStartOptions { resumeFile?: string; replaceSaved?: boolean }
-function resultText(result: unknown): string | undefined {
-  return result && typeof result === "object" && "text" in result && typeof result.text === "string" ? result.text : undefined;
-}
+import { buildPromptContent } from "./promptEnvelope.js";
+import { lifecycleError, SessionLifecycles, type SessionLifecycleSlot } from "./sessionLifecycle.js";
+import { configureSessionPort } from "./sessionIo.js";
+import { SessionProcessOwnership } from "./sessionProcessOwnership.js";
+import { shutdownSessions, stopSession } from "./sessionShutdown.js";
+import { runSessionTurn, type ActiveSession } from "./sessionTurn.js";
+import type { SessionMirrorService } from "./sessionMirrorService.js";
+import { resetActiveSession } from "./sessionReset.js";
+export interface SessionActivationOptions extends OmpStartOptions { resumeFile?: string; replaceSaved?: boolean; queueId?: string }
 export class SessionController extends EventEmitter {
-  private readonly active = new Map<string, ActiveSession>();
-  private readonly starting = new Map<string, Promise<OmpState>>();
+  private readonly active = new Map<string, ActiveSession>(); private readonly lifecycles = new SessionLifecycles<OmpState>();
+  private readonly ports = new Map<string, OmpSessionPort>(); private readonly ownership: SessionProcessOwnership;
+  private closing = false; private shutdownPromise?: Promise<void>;
   constructor(private readonly sessions: SessionRepository, private readonly createPort: () => OmpSessionPort,
     private readonly maxActive: number, private readonly maxQueued: number,
-    private readonly executeHostTool?: (record: TopicSessionRecord, cwd: string, input: unknown) => Promise<string>) { super(); }
-  async start(record: TopicSessionRecord, options: OmpStartOptions): Promise<OmpState> {
-    return this.activate(record, () => this.launchPort(record, options.cwd, (port) => port.start(options)));
-  }
-  private async launchPort(record: TopicSessionRecord, cwd: string, launch: (port: OmpSessionPort) => Promise<OmpState>,
-    validate?: (state: OmpState) => void): Promise<OmpState> {
-    const port = this.createPort(); this.configureHostTool(port, record, cwd);
+    private readonly executeHostTool?: (record: TopicSessionRecord, cwd: string, input: unknown) => Promise<string>,
+    daemonInstanceId = "standalone", inspectProcess?: ConstructorParameters<typeof SessionProcessOwnership>[2],
+    private readonly shutdownGraceMs = 5_000, private readonly mirror?: SessionMirrorService) { super();
+    this.ownership = new SessionProcessOwnership(sessions, daemonInstanceId, inspectProcess); }
+  async start(record: TopicSessionRecord, options: OmpStartOptions): Promise<OmpState> { return this.activate(record, (slot) => this.launchPort(record, options.cwd, slot, (port) => port.start(options))); }
+  private async launchPort(record: TopicSessionRecord, cwd: string, slot: SessionLifecycleSlot<OmpState>,
+    launch: (port: OmpSessionPort) => Promise<OmpState>, validate?: (state: OmpState) => void): Promise<OmpState> {
+    const port = this.createPort(); this.ports.set(record.id, port);
+    this.ownership.attach(port, record,
+      () => this.active.get(record.id)?.record.sessionId ?? record.id, (childPid) => {
+      const active = this.active.get(record.id);
+      if (active) active.record = { ...active.record, childPid };
+    });
+    configureSessionPort(port, record, cwd, this.executeHostTool, this.emit.bind(this));
     try {
       this.sessions.updateState(record.id, "starting", null);
-      const state = await launch(port); validate?.(state);
-      this.sessions.markStarted(record.id, state, port.backend);
+      const state = await launch(port);
+      if (slot.cancelled || this.closing) throw new Error("Session startup cancelled");
+      const childPid = this.ownership.pid(record.id) ?? state.childPid ?? null;
+      const persistedState = childPid === null ? state : { ...state, childPid };
+      validate?.(state);
+      if (hasSessionIdentity(persistedState)) this.sessions.markStarted(record.id, persistedState);
+      else this.sessions.markStarting(record.id, childPid);
       this.active.set(record.id, { port, record: { ...record, sessionId: state.sessionId,
-        sessionFile: state.sessionFile, childPid: state.childPid ?? null, backend: port.backend,
-        state: "idle", lastError: null }, cwd, queue: [], streaming: false });
-      return state;
+        sessionFile: state.sessionFile, childPid,
+        state: hasSessionIdentity(state) ? "idle" : "starting", lastError: null }, cwd, queue: [], streaming: false });
+      if (hasSessionIdentity(state)) this.lifecycles.markIdle(slot); else this.lifecycles.markStarting(slot);
+      void this.mirror?.sync(record.id, cwd);
+      return { ...state, ...(childPid === null ? {} : { childPid }) };
     } catch (error) {
-      await port.close().catch(() => undefined);
+      if (slot.cancelled || this.closing) throw error; await port.close().catch(() => undefined); this.ports.delete(record.id);
       try { this.sessions.updateState(record.id, "failed", null, error instanceof Error ? error.message : String(error)); }
-      catch { /* Preserve the startup error when persistence is unavailable. */ }
+      catch { /* Preserve the startup error when persistence is unavailable. */ } this.lifecycles.markInactive(slot);
       throw error;
     }
   }
-  private activate(record: TopicSessionRecord, launch: () => Promise<OmpState>): Promise<OmpState> {
+  private activate(record: TopicSessionRecord, launch: (slot: SessionLifecycleSlot<OmpState>) => Promise<OmpState>): Promise<OmpState> {
+    if (this.closing) return Promise.reject(new Error("Session controller is shutting down"));
     const active = this.active.get(record.id);
-    if (active) return Promise.resolve({ sessionId: active.record.sessionId!, sessionFile: active.record.sessionFile!,
+    if (active) return Promise.resolve({ sessionId: active.record.sessionId, sessionFile: active.record.sessionFile,
+      lifecycle: active.record.sessionId && active.record.sessionFile ? "ready" : "starting",
       ...(active.record.childPid === null ? {} : { childPid: active.record.childPid }) });
-    const pending = this.starting.get(record.id); if (pending) return pending;
-    if (this.active.size + this.starting.size >= this.maxActive) return Promise.reject(new Error("Active session limit reached"));
-    const activation = launch().finally(() => { if (this.starting.get(record.id) === activation) this.starting.delete(record.id); });
-    this.starting.set(record.id, activation); return activation;
+    const current = this.lifecycles.get(record.id);
+    if (current?.state === "starting" && current.startup) return current.startup;
+    if (this.lifecycles.countLive() >= this.maxActive) return Promise.reject(new Error("Active session limit reached"));
+    let slot: SessionLifecycleSlot<OmpState>;
+    try { slot = this.lifecycles.begin(record.id); } catch (error) { return Promise.reject(lifecycleError(error)); }
+    const activation = launch(slot); this.lifecycles.attachStartup(slot, activation); return activation;
   }
   async resumeExisting(record: TopicSessionRecord, options: OmpStartOptions & { resumeFile: string }): Promise<OmpState> {
-    return this.activate(record, () => this.launchPort(record, options.cwd, (port) => port.resume(options), (state) => {
+    return this.activate(record, (slot) => this.launchPort(record, options.cwd, slot, (port) => port.resume(options), (state) => {
       if (state.sessionFile !== options.resumeFile && state.sessionId !== record.sessionId)
         throw new Error("Resumed OMP identity mismatch");
     }));
   }
-  async reset(sessionId: string): Promise<OmpState> {
-    const session = this.active.get(sessionId); if (!session) throw new Error("Сессия не запущена");
-    const port = session.port as OmpSessionPort & { newSession?(): Promise<OmpState> };
-    if (!port.newSession) throw new Error("Адаптер не поддерживает сброс контекста");
-    const state = await port.newSession(); this.sessions.updateIdentity(sessionId, state.sessionId, state.sessionFile);
-    session.record = { ...session.record, sessionId: state.sessionId, sessionFile: state.sessionFile };
-    this.emit("sessionIdentityChanged", { sessionId });
-    return state;
-  }
+  async reset(sessionId: string): Promise<OmpState> { if (this.closing) throw new Error("Session controller is shutting down"); return resetActiveSession(sessionId, this.active, this.sessions, this.lifecycles, this.mirror, this); }
   isActive(sessionId: string): boolean { return this.active.has(sessionId); }
-  async activeInfo(sessionId: string): Promise<{ cwd: string; sessionFile: string; title: string; ompSessionId: string } | undefined> {
-    await this.starting.get(sessionId); const s = this.active.get(sessionId); return s?.record.sessionFile && s.record.sessionId ? { cwd: s.cwd, sessionFile: s.record.sessionFile, title: s.record.title, ompSessionId: s.record.sessionId } : undefined;
-  }
-  async state(sessionId: string): Promise<unknown> {
-    const s = this.active.get(sessionId); if (!s) throw new Error("Агентская сессия не запущена"); return s.port.getState();
-  }
+  async activeInfo(sessionId: string): Promise<{ cwd: string; sessionFile: string; title: string; ompSessionId: string } | undefined> { await this.lifecycles.get(sessionId)?.startup?.catch(() => undefined); const s = this.active.get(sessionId); return s?.record.sessionFile && s.record.sessionId ? { cwd: s.cwd, sessionFile: s.record.sessionFile, title: s.record.title, ompSessionId: s.record.sessionId } : undefined; }
+  async state(sessionId: string): Promise<unknown> { const s = this.active.get(sessionId); if (!s) throw new Error("Агентская сессия не запущена"); return s.port.getState(); }
   acceptCollab(sessionId: string, text: string, guest: string): Promise<"sent" | "queued"> {
+    if (this.closing) return Promise.reject(new Error("Session controller is shutting down"));
     const s = this.active.get(sessionId); return s ? this.enqueue(s, [`[OMP Collab · ${guest}]\n${text}`]) : Promise.reject(new Error("Агентская сессия не запущена"));
   }
-  async abortCollab(sessionId: string): Promise<void> {
+  acceptScheduled(sessionId: string, prompt: string, turnId = ""): Promise<"sent" | "queued"> { if (this.closing) return Promise.reject(new Error("Session controller is shutting down")); const session = this.active.get(sessionId); return session ? this.enqueue(session, [prompt], turnId) : Promise.reject(new Error("Агентская сессия не запущена")); }
+  async abortCollab(sessionId: string): Promise<void> { return this.abort(sessionId); }
+  async abort(sessionId: string): Promise<void> {
+    if (this.closing) throw new Error("Session controller is shutting down");
     const s = this.active.get(sessionId); if (!s) throw new Error("Агентская сессия не запущена"); await s.port.abort();
   }
-  private configureHostTool(port: OmpSessionPort, record: TopicSessionRecord, cwd: string): void {
-    if (this.executeHostTool) port.setHostToolHandler?.((input) => this.executeHostTool!(record, cwd, input));
-    port.on("event", (event: unknown) => {
-      if (!event || typeof event !== "object" || !("type" in event)) return;
-      this.emit("agentEvent", { sessionId: record.id, event });
-      if (event.type !== "agent_end" || !("isTerminal" in event) || event.isTerminal !== false) return;
-      const text = latestAssistantText(event); if (text) this.emit("response", { sessionId: record.id, text });
-    });
-  }
+  async abortTurn(sessionId: string, turnId: string): Promise<boolean> { const session = this.active.get(sessionId); if (!session || session.currentTurnId !== turnId) return false; await session.port.abort(); return true; }
+  activeTurnId(sessionId: string): string | undefined { return this.active.get(sessionId)?.currentTurnId; }
   async accept(sessionId: string, envelopes: InboundEnvelope[], options?: SessionActivationOptions): Promise<"sent" | "queued"> {
+    if (this.closing) throw new Error("Session controller is shutting down");
     let session = this.active.get(sessionId);
     if (!session) {
       const record = this.sessions.find(sessionId);
-      if (!record || !options) throw new Error("Агентская сессия не запущена. Используйте /resume или /reset.");
+      if (!record || record.state === "archived" || !options) throw new Error("Агентская сессия не запущена. Используйте /resume или /reset.");
       if (record.sessionFile && !options.replaceSaved) {
         if (!options.resumeFile) throw new Error("Сохранённую сессию нельзя возобновить выбранным агентом. Используйте /reset.");
         await this.resumeExisting(record, { ...options, resumeFile: options.resumeFile });
@@ -95,52 +102,46 @@ export class SessionController extends EventEmitter {
       session = this.active.get(sessionId);
       if (!session) throw new Error("Агентская сессия не запущена");
     }
-    return this.enqueue(session, [buildPromptEnvelope(envelopes)]);
+    return this.enqueue(session, await buildPromptContent(envelopes, session.cwd), options?.queueId);
   }
-  private async enqueue(session: ActiveSession, content: PromptContent[]): Promise<"sent" | "queued"> {
+  removeQueued(sessionId: string, queueId: string): boolean {
+    const queue = this.active.get(sessionId)?.queue; if (!queue) return false;
+    const index = queue.findIndex((item) => item.id === queueId);
+    if (index < 0) return false; queue.splice(index, 1); return true;
+  }
+  private async enqueue(session: ActiveSession, content: PromptContent[], queueId = ""): Promise<"sent" | "queued"> {
+    if (this.lifecycles.isStopping(session.record.id)) throw new Error("Сессия останавливается");
     if (session.streaming) {
       if (session.queue.length >= this.maxQueued) throw new Error("Prompt queue is full");
-      session.queue.push(content); return "queued";
+      session.queue.push({ id: queueId, content }); return "queued";
     }
-    await this.dispatch(session, content); return "sent";
+    await this.dispatch(session, { id: queueId, content }); return "sent";
   }
-  private async dispatch(session: ActiveSession, content: PromptContent[]): Promise<void> {
-    session.streaming = true; this.sessions.updateState(session.record.id, "running", session.record.childPid);
-    try {
-      const result = await session.port.prompt(content);
-      await this.sendAttachments(session, result);
-      const state = await session.port.getState();
-      if (state.sessionId !== session.record.sessionId || state.sessionFile !== session.record.sessionFile) {
-        this.sessions.updateIdentity(session.record.id, state.sessionId, state.sessionFile);
-        session.record = { ...session.record, sessionId: state.sessionId, sessionFile: state.sessionFile };
-        this.emit("sessionIdentityChanged", { sessionId: session.record.id });
-      }
-      const text = resultText(result) ?? latestAssistantText(await session.port.getMessagesPage());
-      this.emit("response", { sessionId: session.record.id, text });
-    } catch (error) {
-      this.active.delete(session.record.id); session.queue.length = 0;
-      await session.port.close().catch(() => undefined);
-      this.sessions.updateState(session.record.id, "failed", null, error instanceof Error ? error.message : String(error));
-      this.emit("responseError", { sessionId: session.record.id, error });
-      this.emit("sessionClosed", { sessionId: session.record.id });
-      throw error;
-    } finally {
-      session.streaming = false;
-      if (this.active.get(session.record.id) === session) {
-        const next = session.queue.shift();
-        if (next) void this.dispatch(session, next); else this.sessions.updateState(session.record.id, "idle", session.record.childPid);
-      }
-    }
+  private dispatch(session: ActiveSession, turn: import("./sessionTurn.js").QueuedTurn): Promise<void> {
+    return runSessionTurn(session, turn, {
+      sessions: this.sessions, lifecycles: this.lifecycles, executeHostTool: this.executeHostTool,
+      closing: () => this.closing, current: (value) => this.active.get(value.record.id) === value,
+      remove: (id) => { this.active.delete(id); this.ports.delete(id); },
+      emit: this.emit.bind(this), dispatch: (value, next) => { void this.dispatch(value, next); },
+      syncMirror: (id, cwd) => this.mirror?.sync(id, cwd) ?? Promise.resolve(),
+    });
   }
-  private async sendAttachments(session: ActiveSession, result: unknown): Promise<void> {
-    if (!this.executeHostTool || !result || typeof result !== "object" || !("attachments" in result) || !Array.isArray(result.attachments)) return;
-    for (const attachment of result.attachments)
-      await this.executeHostTool(session.record, session.cwd, { operation: "send_media", ...attachment });
-  }
+  async syncMirror(sessionId: string): Promise<void> { await this.mirror?.sync(sessionId, this.active.get(sessionId)?.cwd); }
   async stop(sessionId: string): Promise<void> {
-    const session = this.active.get(sessionId); if (!session) return;
-    if (session.streaming) await session.port.abort(); await session.port.close();
-    this.sessions.updateState(sessionId, "resumable", null); this.active.delete(sessionId);
-    this.emit("sessionClosed", { sessionId });
+    const cwd = this.active.get(sessionId)?.cwd;
+    await stopSession(sessionId, this.active, this.ports, this.lifecycles, this.sessions, this.emit.bind(this));
+    await this.mirror?.sync(sessionId, cwd);
+  }
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise;
+    this.closing = true; this.ownership.beginShutdown();
+    const active = [...this.active.entries()].map(([id, value]) => ({ id, cwd: value.cwd }));
+    this.shutdownPromise = (async () => {
+      await shutdownSessions(this.active, this.ports, this.lifecycles, this.ownership,
+        this.sessions, this.shutdownGraceMs, this.emit.bind(this));
+      for (const session of active) await this.mirror?.sync(session.id, session.cwd);
+      await this.mirror?.close();
+    })();
+    return this.shutdownPromise;
   }
 }

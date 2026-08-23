@@ -8,17 +8,20 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/main.js",
+    "start": "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/start.ps1",
+    "start:app": "node dist/main.js",
     "dev": "tsx src/main.ts",
     "test": "jest --runInBand",
     "test:unit": "jest --selectProjects unit --runInBand",
     "test:integration": "jest --selectProjects integration --runInBand",
+    "test:e2e": "jest --selectProjects e2e --runInBand --detectOpenHandles",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests --max-warnings=0",
     "check:lines": "node scripts/check-source-lines.mjs",
-    "verify": "pnpm check:lines && pnpm typecheck && pnpm lint && pnpm test:unit && pnpm test:integration"
+    "verify": "corepack pnpm check:lines && corepack pnpm typecheck && corepack pnpm lint && corepack pnpm test:unit && corepack pnpm test:integration && corepack pnpm test:e2e && corepack pnpm build"
   },
   "dependencies": {
+    "@grammyjs/auto-retry": "^2.0.2",
     "@grammyjs/runner": "^2.0.3",
     "better-sqlite3": "^12.2.0",
     "grammy": "^1.38.2",

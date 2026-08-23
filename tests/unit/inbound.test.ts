@@ -44,8 +44,9 @@ it("dispatches one Telegram media album as one agent prompt", async () => {
     project: jest.fn().mockReturnValue({ canonicalPath: "C:/Project" }),
   };
   registerHandlers(bot as never, {
-    ownerUserId: 42n, telegramChatId: -100n, agentBackend: "omp",
-  } as never, { accept } as never, { commands, lifecycle: {}, diagnostics: {} } as never);
+    ownerUserId: 42n, telegramChatId: -100n,
+  } as never, { accept, on: jest.fn(), off: jest.fn() } as never,
+  { commands, lifecycle: {}, diagnostics: {}, inboundFiles: { load: (envelope: unknown) => Promise.resolve(envelope) } } as never);
   const api = {
     sendChatAction: jest.fn().mockResolvedValue(undefined),
     deleteMessage: jest.fn().mockResolvedValue(undefined),

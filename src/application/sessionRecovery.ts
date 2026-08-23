@@ -4,6 +4,19 @@ import type { ProjectRepository } from "../persistence/projects.js";
 import type { SessionRepository } from "../persistence/sessions.js";
 import type { SessionController } from "./sessionController.js";
 
+export async function notifyInterruptedSessions(sessions: SessionRepository, api: Api): Promise<void> {
+  for (const row of sessions.interrupted()) {
+    try {
+      await api.sendMessage(row.chatId,
+        "Предыдущая работа агента была прервана перезапуском daemon. Чтобы продолжить диалог, отправьте: continue",
+        { message_thread_id: row.threadId });
+      sessions.clearInterruption(row.id);
+    } catch {
+      // Retry the notice on the next daemon start.
+    }
+  }
+}
+
 export async function recoverPendingSessions(config: AppConfig, projects: ProjectRepository,
   sessions: SessionRepository, controller: SessionController, api: Api): Promise<void> {
   for (const row of sessions.pendingStarts()) {
@@ -13,7 +26,9 @@ export async function recoverPendingSessions(config: AppConfig, projects: Projec
       const state = await controller.start(row, { cwd: project.canonicalPath, thinking: row.thinking,
         maxTimeMs: row.maxTime, ...(row.model ? { model: row.model } : {}),
         ...(config.ompProfile ? { profile: config.ompProfile } : {}) });
-      await api.sendMessage(row.chatId, `OMP запущен. Сессия: ${state.sessionId.slice(0, 12)}`,
+      const status = state.sessionId ? `Сессия: ${state.sessionId.slice(0, 12)}` :
+        "Контекст будет создан при первом запросе.";
+      await api.sendMessage(row.chatId, `OMP запущен. ${status}`,
         { message_thread_id: row.threadId });
     } catch (error) {
       await api.sendMessage(row.chatId, `Не удалось запустить OMP: ${error instanceof Error ? error.message : String(error)}`,

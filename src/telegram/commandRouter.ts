@@ -1,15 +1,18 @@
-import type { Context } from "grammy";
+import { InputFile, type Context } from "grammy";
 import type { CommandService } from "./commandService.js";
 import type { LifecycleCommands } from "./lifecycleCommands.js";
 import type { DiagnosticCommands } from "./diagnosticCommands.js";
 import type { ShareCommand } from "./shareCommand.js";
+import type { HotReloadService } from "../application/hotReload.js";
 import { card, errorCard, replyOptions, type UiCard } from "./ui.js";
+import type { ExportFormat } from "../application/sessionExport.js";
 
 function args(context: Context): string { return context.match?.toString().trim() ?? ""; }
 async function send(context: Context, item: UiCard): Promise<unknown> { return context.reply(item.text, replyOptions(item)); }
 function required(value: string, usage: string): string { if (!value) throw new Error(`Укажите значение. Пример: ${usage}`); return value; }
 export function registerCommands(context: { command(name: string, handler: (ctx: Context) => Promise<unknown>): unknown },
-  commands: CommandService, lifecycle: LifecycleCommands, diagnostics: DiagnosticCommands, share: ShareCommand): void {
+  commands: CommandService, lifecycle: LifecycleCommands, diagnostics: DiagnosticCommands, share: ShareCommand,
+  hotReload: HotReloadService): void {
   const safe = (handler: (ctx: Context) => Promise<unknown>) => async (ctx: Context) => {
     try { await handler(ctx); } catch (error) { await send(ctx, errorCard(error instanceof Error ? error.message : String(error), "Используйте /help, чтобы увидеть примеры.")); }
   };
@@ -24,7 +27,9 @@ export function registerCommands(context: { command(name: string, handler: (ctx:
   context.command("reset", safe(async (ctx) => send(ctx, card("Новый контекст", [await lifecycle.reset(BigInt(ctx.chat!.id), ctx.message?.message_thread_id)]))));
   context.command("clear", safe(async (ctx) => {
     const result = await lifecycle.clear(BigInt(ctx.chat!.id), ctx.message?.message_thread_id);
-    await ctx.api.sendMessage(ctx.chat!.id, `Чат и контекст очищены. Новая сессия: ${result.sessionId.slice(0, 12)}`,
+    const suffix = result.sessionId ? ` Новая сессия: ${result.sessionId.slice(0, 12)}` :
+      " Новый контекст будет создан при первом запросе.";
+    await ctx.api.sendMessage(ctx.chat!.id, `Чат и контекст очищены.${suffix}`,
       { message_thread_id: result.threadId });
   }));
   context.command("stop", safe(async (ctx) => { await lifecycle.stop(BigInt(ctx.chat!.id), ctx.message?.message_thread_id); }));
@@ -33,12 +38,30 @@ export function registerCommands(context: { command(name: string, handler: (ctx:
     const result = await lifecycle.stopAll(BigInt(ctx.chat!.id));
     await ctx.api.sendMessage(ctx.chat!.id, `Удалено OMP-топиков: ${result.deleted}. Ошибок: ${result.failed}.`);
   }));
-  context.command("archive", safe(async (ctx) => send(ctx, card("Архив", [lifecycle.archive(BigInt(ctx.chat!.id), ctx.message?.message_thread_id)]))));
+  context.command("archive", safe(async (ctx) => { await lifecycle.archive(BigInt(ctx.chat!.id), ctx.message?.message_thread_id); }));
   context.command("share", safe((ctx) => share.execute(ctx, args(ctx))));
-  context.command("status", safe(async (ctx) => send(ctx, await diagnostics.status())));
+  context.command("status", safe(async (ctx) => send(ctx, await diagnostics.status(BigInt(ctx.chat!.id)))));
   context.command("models", safe(async (ctx) => send(ctx, await diagnostics.models())));
   context.command("usage", safe(async (ctx) => send(ctx, await diagnostics.usage())));
   context.command("stats", safe(async (ctx) => send(ctx, await diagnostics.stats())));
   context.command("update", safe(async (ctx) => send(ctx, await diagnostics.update())));
-  context.command("export", safe(async (ctx) => send(ctx, card("Экспорт готов", [await diagnostics.export(BigInt(ctx.chat!.id), ctx.message?.message_thread_id)]))));
+  context.command("hot_reload", safe(async (ctx) => {
+    await send(ctx, card("Hot reload", ["Собираю актуальную версию. При ошибке текущий бот продолжит работу."]));
+    await hotReload.build();
+    await send(ctx, card("Hot reload", ["Сборка готова. Перезапускаю daemon…"]));
+    hotReload.restart();
+  }));
+  context.command("doctor", safe(async (ctx) => {
+    const chat = await ctx.api.getChat(ctx.chat!.id); const forum = chat.type === "supergroup" && Boolean(chat.is_forum);
+    await send(ctx, await diagnostics.doctor(chat.type, forum));
+  }));
+  context.command("export", safe(async (ctx) => {
+    const requested = args(ctx).toLowerCase(); const aliases: Record<string, ExportFormat> = { "": "html", html: "html", json: "json", md: "markdown", markdown: "markdown" };
+    const format = aliases[requested]; if (!format) throw new Error("Формат экспорта: html, json или markdown");
+    const result = await diagnostics.export(BigInt(ctx.chat!.id), ctx.message?.message_thread_id, format);
+    await ctx.api.sendDocument(ctx.chat!.id, new InputFile(result.path, result.filename), {
+      ...(ctx.message?.message_thread_id ? { message_thread_id: ctx.message.message_thread_id } : {}),
+      caption: `Экспорт OMP · ${result.format}`,
+    });
+  }));
 }

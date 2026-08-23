@@ -14,3 +14,37 @@ export function latestAssistantText(payload: unknown): string | undefined {
   }
   return undefined;
 }
+
+function appendLatestTurnText(payload: unknown, previous: string | undefined): string | undefined {
+  const root = object(payload); const messages = Array.isArray(root?.messages) ? root.messages : [];
+  let text = previous;
+  for (const item of messages) {
+    const row = object(item); const message = object(row?.message ?? row);
+    if (message?.role === "user") { text = undefined; continue; }
+    if (message?.role !== "assistant") continue;
+    const part = contentText(message.content).join("\n").trim();
+    if (part) text = text ? `${text}\n\n${part}` : part;
+  }
+  return text;
+}
+
+export async function latestAssistantTextAcrossPages(
+  getPage: (cursor?: string) => Promise<unknown>,
+): Promise<string | undefined> {
+  let cursor: string | undefined;
+  let latest: string | undefined;
+  const visited = new Set<string>();
+  let fetchNext = true;
+  while (fetchNext) {
+    const page = await getPage(cursor);
+    latest = appendLatestTurnText(page, latest);
+    const nextCursor = object(page)?.nextCursor;
+    if (typeof nextCursor === "string" && nextCursor && !visited.has(nextCursor)) {
+      visited.add(nextCursor);
+      cursor = nextCursor;
+    } else {
+      fetchNext = false;
+    }
+  }
+  return latest;
+}
