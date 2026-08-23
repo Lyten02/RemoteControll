@@ -19,10 +19,11 @@ it("creates a topic and completes the real OMP RPC turn before forwarding and mi
   await runtime.update("/newchat p Main");
   const row = runtime.sessions.byTopic("-1001", 50); expect(row).toBeDefined();
   expect(runtime.api.calls.some((call) => call.method === "createForumTopic")).toBe(true);
-  const panel = runtime.api.calls.find((call) => call.method === "sendMessage" &&
-    String(call.payload.text).includes("Управление темой"));
-  expect(panel?.payload.message_thread_id).toBe(50);
-  expect(JSON.stringify(panel?.payload.reply_markup)).toContain("topic:status");
+  const keyboard = runtime.api.calls.find((call) => call.method === "sendMessage" &&
+    String(call.payload.text).includes("Тема готова"));
+  expect(keyboard?.payload.message_thread_id).toBe(50);
+  expect(JSON.stringify(keyboard?.payload.reply_markup)).toContain("Новый контекст");
+  expect(JSON.stringify(keyboard?.payload.reply_markup)).not.toContain("callback_data");
   await runtime.update("hello", { thread: 50 });
   await runtime.waitFor(() => runtime!.api.calls.some((call) => call.method === "sendMessage" && call.payload.text === "E2E answer"));
   const completed = runtime.sessions.find("-1001:50");

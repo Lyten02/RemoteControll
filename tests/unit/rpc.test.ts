@@ -1,7 +1,7 @@
 import { PassThrough } from "node:stream";
 import { JsonLineReader } from "../../src/omp/framing.js";
 import { RpcClient } from "../../src/omp/rpcClient.js";
-import { ompArguments } from "../../src/omp/supervisor.js";
+import { ompArguments, OmpSupervisor } from "../../src/omp/supervisor.js";
 
 function rpcChunkLines(frame: object, chunkSize: number): string {
   const bytes = Buffer.from(JSON.stringify(frame));
@@ -103,4 +103,13 @@ it("builds exact argv without a shell", () => {
     "--mode", "rpc", "--thinking", "high", "--approval-mode", "yolo", "--max-time", "3600s",
     "--model", "gpt-5.6", "--resume", "C:/session path/a.jsonl",
   ]);
+});
+
+it("rejects process creation errors without an uncaught child-process error", async () => {
+  const supervisor = new OmpSupervisor();
+  const missingCwd = `${process.cwd()}-missing-${Date.now()}`;
+  await expect(supervisor.spawn(process.execPath, {
+    cwd: missingCwd, thinking: "medium", maxTimeMs: 1_000,
+  })).rejects.toMatchObject({ code: "ENOENT" });
+  await new Promise((resolve) => setImmediate(resolve));
 });

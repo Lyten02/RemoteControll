@@ -22,15 +22,9 @@ export function sessionMenu(): UiCard {
       .text("Поделиться", "menu:do:share").text("Закрыть доступ", "menu:do:unshare").row()
       .text("Экспорт", "menu:export").text("Архивировать", "menu:confirm:archive").row()
       .text("Очистить чат", "menu:confirm:clear").text("Удалить тему", "menu:confirm:stop").row()
-      .text("Панель темы", "topic:panel").text("Назад", "menu:main"));
+      .text("Назад", "menu:main"));
 }
 
-export function topicControlPanel(): UiCard {
-  return card("Управление темой", ["Быстрые действия применяются только к этой OMP-теме."],
-    new InlineKeyboard().text("Состояние", "topic:status").text("Использование", "topic:usage").row()
-      .text("Новый контекст", "topic:reset").text("Экспорт", "topic:export").row()
-      .text("Поделиться", "topic:share").text("Меню", "topic:menu"));
-}
 
 export function diagnosticsMenu(): UiCard {
   return card("Состояние", ["Информация о сессиях, моделях и окружении."],

@@ -16,6 +16,9 @@ export class RpcOmpAdapter extends EventEmitter implements OmpSessionPort {
     super();
     supervisor.on("exit", (event) => this.emit("lifecycle", { type: "exit", ...event }));
     supervisor.on("stderr", (text) => this.emit("errorOutput", text));
+    supervisor.on("processError", (error: Error) => {
+      this.client?.fail(error); this.emit("errorOutput", error.message);
+    });
   }
   async start(options: OmpStartOptions): Promise<OmpState> {
     const child = await this.supervisor.spawn(this.executable, options);

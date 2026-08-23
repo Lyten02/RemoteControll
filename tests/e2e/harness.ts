@@ -23,8 +23,7 @@ import { registerResponseForwarder } from "../../src/telegram/responseForwarder.
 import { CollabService } from "../../src/application/collabService.js";
 import { OutboundAttachmentSender } from "../../src/telegram/outboundAttachment.js";
 import { ShareCommand } from "../../src/telegram/shareCommand.js";
-import { topicControlPanel } from "../../src/telegram/menuCards.js";
-import { replyOptions } from "../../src/telegram/ui.js";
+import { topicReplyKeyboard } from "../../src/telegram/replyKeyboards.js";
 
 const fixture = resolve("tests/fixtures/fake-omp-e2e.mjs");
 export interface ApiCall { method: string; payload: Record<string, unknown> }
@@ -96,8 +95,10 @@ export async function createE2eRuntime(existingRoot?: string): Promise<E2eRuntim
     config.maxQueuedPromptsPerTopic, (record, cwd, input) => outbound.send(input, cwd, record.chatId, record.threadId),
     "e2e", undefined, 100, mirror);
   const topics = { create: async (title: string) => (await bot.api.createForumTopic(-1001, title)).message_thread_id,
-    controls: async (threadId: number) => { const panel = topicControlPanel();
-      await bot.api.sendMessage(-1001, panel.text, { ...replyOptions(panel), message_thread_id: threadId }); },
+    controls: async (threadId: number) => {
+      await bot.api.sendMessage(-1001, "Тема готова. Используйте кнопки под полем ввода.",
+        { reply_markup: topicReplyKeyboard(), message_thread_id: threadId });
+    },
     close: async (threadId: number) => { await bot.api.closeForumTopic(-1001, threadId); },
     delete: async (threadId: number) => { await bot.api.deleteForumTopic(-1001, threadId); } };
   const projectService = new ProjectService(projects, config.workspaceRoots);

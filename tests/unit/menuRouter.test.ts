@@ -13,7 +13,8 @@ function harness() {
     on: (_trigger: string, handler: typeof textHandler) => { textHandler = handler; },
   };
   const services = {
-    commands: { create: jest.fn((path: string) => Promise.resolve({ text: `created:${path}` })) },
+    commands: { create: jest.fn((path: string) => Promise.resolve({ text: `created:${path}` })),
+      current: jest.fn(() => ({ id: "-100:45" })) },
     lifecycle: { resume: jest.fn(() => Promise.resolve("resumed")) },
     diagnostics: { status: jest.fn(() => Promise.resolve({ text: "topic status" })),
       usage: jest.fn(() => Promise.resolve({ text: "topic usage" })) },
@@ -27,9 +28,11 @@ it("opens the button menu and navigates without slash commands", async () => {
   const { commands, exact } = harness();
   const replies: Array<[string, unknown]> = [];
   await commands.get("menu")!({ reply: (text: string, options: unknown) => { replies.push([text, options]); return Promise.resolve(); } } as never);
-  expect(replies[0]![0]).toContain("Меню управления");
-  expect(JSON.stringify(replies[0]![1])).toContain("menu:projects");
-  expect(JSON.stringify(replies[0]![1])).toContain("menu:tasks");
+  expect(replies[0]![0]).toContain("Клавиатура управления");
+  expect(JSON.stringify(replies[0]![1])).toContain("Меню");
+  expect(replies[1]![0]).toContain("Меню управления");
+  expect(JSON.stringify(replies[1]![1])).toContain("menu:projects");
+  expect(JSON.stringify(replies[1]![1])).toContain("menu:tasks");
 
   const edits: string[] = [];
   await exact.get("menu:projects")!({ editMessageText: (text: string) => { edits.push(text); return Promise.resolve(); },
@@ -37,25 +40,24 @@ it("opens the button menu and navigates without slash commands", async () => {
   expect(edits[0]).toContain("Проекты");
 });
 
-it("keeps a topic panel while opening actions in new messages", async () => {
-  const { exact, services } = harness();
-  const panelEdit = jest.fn((text: string, options: unknown) => { void text; void options; return Promise.resolve(); });
-  const answer = jest.fn(() => Promise.resolve());
-  await exact.get("topic:panel")!({ editMessageText: panelEdit, answerCallbackQuery: answer } as never);
-  expect(panelEdit.mock.calls[0]![0]).toContain("Управление темой");
-  expect(JSON.stringify(panelEdit.mock.calls[0]![1])).toContain("topic:reset");
-
+it("runs reply-keyboard actions only for a registered topic", async () => {
+  const { services, textHandler } = harness();
   const reply = jest.fn((text: string, options: unknown) => { void text; void options; return Promise.resolve(); });
-  const context = { chat: { id: -100 }, callbackQuery: { message: { message_thread_id: 45 } },
-    reply, answerCallbackQuery: answer };
-  await exact.get("topic:menu")!(context as never);
-  await exact.get("topic:reset")!(context as never);
-  await exact.get("topic:status")!(context as never);
+  const next = jest.fn(() => Promise.resolve());
+  const context = (text: string) => ({ chat: { id: -100 }, from: { id: 7 },
+    message: { message_thread_id: 45, text }, reply });
+
+  await textHandler()(context("Меню") as never, next);
+  await textHandler()(context("Новый контекст") as never, next);
+  await textHandler()(context("Состояние") as never, next);
+
   expect(reply.mock.calls[0]![0]).toContain("Меню управления");
   expect(reply.mock.calls[1]![0]).toContain("Подтверждение");
   expect(JSON.stringify(reply.mock.calls[1]![1])).toContain("menu:do:reset");
+  expect(services.commands.current).toHaveBeenCalledWith(-100n, 45);
   expect(services.diagnostics.status).toHaveBeenCalledWith(-100n);
   expect(reply.mock.calls[2]![0]).toContain("topic status");
+  expect(next).not.toHaveBeenCalled();
 });
 
 it("collects project paths from ordinary replies and runs topic actions", async () => {
@@ -77,4 +79,22 @@ it("collects project paths from ordinary replies and runs topic actions", async 
     reply: actionReply, answerCallbackQuery: jest.fn(() => Promise.resolve(undefined)) } as never);
   expect(services.lifecycle.resume).toHaveBeenCalledWith(-100n, 45);
   expect(actionReply.mock.calls[0]![0]).toContain("resumed");
+});
+
+it("acknowledges menu actions before awaiting their work", async () => {
+  const { patterns, services } = harness();
+  let finish!: (value: string) => void;
+  services.lifecycle.resume.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  const action = patterns.find(([pattern]) => pattern.test("menu:do:resume"))![1];
+  const answer = jest.fn(() => Promise.resolve(undefined));
+  const reply = jest.fn(() => Promise.resolve(undefined));
+  const pending = action({ chat: { id: -100 }, callbackQuery: { message: { message_thread_id: 45 } },
+    match: ["menu:do:resume", "resume"], reply, answerCallbackQuery: answer } as never);
+
+  await Promise.resolve();
+  expect(answer).toHaveBeenCalledTimes(1);
+  expect(reply).not.toHaveBeenCalled();
+  finish("resumed");
+  await pending;
+  expect(reply).toHaveBeenCalled();
 });

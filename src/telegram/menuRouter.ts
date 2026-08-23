@@ -6,25 +6,23 @@ import type { ShareCommand } from "./shareCommand.js";
 import type { HotReloadService } from "../application/hotReload.js";
 import { card, errorCard, replyOptions, type UiCard } from "./ui.js";
 import { confirmationMenu, daemonMenu, diagnosticsMenu, exportMenu, mainMenu, projectsMenu,
-  sessionMenu, topicControlPanel } from "./menuCards.js";
+  sessionMenu } from "./menuCards.js";
+import { generalReplyKeyboard, MENU_BUTTON, topicButtonAction, topicReplyKeyboard } from "./replyKeyboards.js";
 import type { ExportFormat } from "../application/sessionExport.js";
-
 type InputAction = "create" | "open" | "clone";
 interface PendingInput { action: InputAction }
 export interface MenuServices {
   commands: CommandService; lifecycle: LifecycleCommands; diagnostics: DiagnosticCommands;
   share: ShareCommand; hotReload: HotReloadService;
 }
-
 const inputKey = (context: Context): string => `${context.chat?.id}:${context.message?.message_thread_id ?? 0}:${context.from?.id}`;
-const threadId = (context: Context): number | undefined => context.callbackQuery?.message?.message_thread_id;
-
+const threadId = (context: Context): number | undefined =>
+  context.callbackQuery?.message?.message_thread_id ?? context.message?.message_thread_id;
 export class MenuRouter {
   private readonly pending = new Map<string, PendingInput>();
   constructor(private readonly services: MenuServices) {}
-
   register(bot: Bot): void {
-    bot.command("menu", (context) => context.reply(mainMenu().text, replyOptions(mainMenu())));
+    bot.command("menu", (context) => this.openMenu(context));
     bot.callbackQuery("menu:main", (context) => this.render(context, mainMenu()));
     bot.callbackQuery("menu:projects", (context) => this.render(context, projectsMenu()));
     bot.callbackQuery("menu:session", (context) => this.render(context, sessionMenu()));
@@ -34,43 +32,48 @@ export class MenuRouter {
     bot.callbackQuery(/^menu:confirm:(.+)$/, (context) => this.render(context, confirmationMenu(context.match[1]!, threadId(context))));
     bot.callbackQuery(/^menu:input:(create|open|clone)$/, (context) => this.requestInput(context, context.match[1] as InputAction));
     bot.callbackQuery(/^menu:do:(.+)$/, (context) => this.execute(context, context.match[1]!));
-    bot.callbackQuery("topic:panel", (context) => this.render(context, topicControlPanel()));
-    bot.callbackQuery("topic:status", (context) => this.execute(context, "status"));
-    bot.callbackQuery("topic:usage", (context) => this.execute(context, "usage"));
-    bot.callbackQuery("topic:share", (context) => this.execute(context, "share"));
-    bot.callbackQuery("topic:reset", (context) => this.open(context, confirmationMenu("reset", threadId(context))));
-    bot.callbackQuery("topic:export", (context) => this.open(context, exportMenu()));
-    bot.callbackQuery("topic:menu", (context) => this.open(context, mainMenu()));
     bot.on("message:text", (context, next) => this.consumeInput(context, next));
   }
-
   private async render(context: Context, item: UiCard): Promise<void> {
     await context.editMessageText(item.text, replyOptions(item)).catch((error: unknown) => {
       if (!(error instanceof Error) || !error.message.includes("message is not modified")) throw error;
     });
     await context.answerCallbackQuery();
   }
-
   private async open(context: Context, item: UiCard): Promise<void> {
     await this.reply(context, item);
     await context.answerCallbackQuery();
   }
-
+  private async openMenu(context: Context): Promise<void> {
+    const keyboard = threadId(context) ? topicReplyKeyboard() : generalReplyKeyboard();
+    await context.reply("Клавиатура управления включена.", { reply_markup: keyboard });
+    await this.reply(context, mainMenu());
+  }
   private async requestInput(context: Context, action: InputAction): Promise<void> {
     const prompts = { create: "Отправьте путь новой папки.", open: "Отправьте путь существующей папки.",
       clone: "Отправьте URL репозитория и путь через пробел." };
-    const topic = threadId(context);
-    const key = `${context.chat!.id}:${topic ?? 0}:${context.from!.id}`;
-    this.pending.set(key, { action });
+    const topic = threadId(context); this.pending.set(`${context.chat!.id}:${topic ?? 0}:${context.from!.id}`, { action });
     await context.answerCallbackQuery();
     await context.reply(prompts[action], { reply_markup: { force_reply: true, selective: true },
       ...(topic ? { message_thread_id: topic } : {}) });
   }
-
   private async consumeInput(context: Context, next: NextFunction): Promise<void> {
     const pending = this.pending.get(inputKey(context));
-    if (!pending || context.message?.text?.startsWith("/")) { await next(); return; }
-    this.pending.delete(inputKey(context));
+    if (pending && !context.message?.text?.startsWith("/")) {
+      this.pending.delete(inputKey(context)); await this.consumePending(context, pending); return;
+    }
+    const text = context.message?.text?.trim() ?? "";
+    if (text === MENU_BUTTON) { await this.reply(context, mainMenu()); return; }
+    const action = topicButtonAction(text); if (!action) { await next(); return; }
+    try {
+      this.services.commands.current(BigInt(context.chat!.id), threadId(context));
+      if (action === "reset") await this.reply(context, confirmationMenu("reset", threadId(context)));
+      else if (action === "export") await this.reply(context, exportMenu());
+      else if (action === "menu") await this.reply(context, mainMenu());
+      else await this.runAction(context, action);
+    } catch (error) { await this.reply(context, errorCard(error instanceof Error ? error.message : String(error))); }
+  }
+  private async consumePending(context: Context, pending: PendingInput): Promise<void> {
     try {
       const text = context.message?.text?.trim(); if (!text) throw new Error("Введите значение.");
       let item: UiCard;
@@ -88,11 +91,11 @@ export class MenuRouter {
   }
 
   private async execute(context: Context, action: string): Promise<void> {
+    await context.answerCallbackQuery();
     try {
       await this.runAction(context, action);
-      await context.answerCallbackQuery();
     } catch (error) {
-      await context.answerCallbackQuery({ text: (error instanceof Error ? error.message : String(error)).slice(0, 190), show_alert: true });
+      await this.reply(context, errorCard(error instanceof Error ? error.message : String(error)));
     }
   }
 

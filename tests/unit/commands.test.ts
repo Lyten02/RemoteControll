@@ -1,7 +1,9 @@
+import { join } from "node:path";
 import { CommandService } from "../../src/telegram/commandService.js";
 import { commandMenu } from "../../src/telegram/handlers.js";
 
-const config = { telegramChatId: -1001n, defaultThinking: "medium",
+const cwd = process.cwd();
+const config = { telegramChatId: -1001n, workspaceRoots: [cwd], defaultThinking: "medium",
   defaultMaxTime: 1000, maxActiveSessions: 4, maxQueuedPromptsPerTopic: 10 } as never;
 
 it("publishes one entry command and directs users to the button menu", () => {
@@ -13,7 +15,7 @@ it("publishes one entry command and directs users to the button menu", () => {
 
 it("creates a forum topic, session row, and starts OMP", async () => {
   const created: unknown[] = []; const started: unknown[] = []; const controls: number[] = [];
-  const service = new CommandService(config, { find: () => ({ id: "p", canonicalPath: "C:/project" }) } as never,
+  const service = new CommandService(config, { find: () => ({ id: "p", canonicalPath: cwd, archivedAt: null }) } as never,
     {} as never, { create: (row: unknown) => created.push(row) } as never,
     { start: (...values: unknown[]) => { started.push(values); return Promise.resolve({ sessionId: "s", sessionFile: "f" }); } } as never,
     { create: () => Promise.resolve(7), controls: (threadId: number) => { controls.push(threadId); return Promise.resolve(); },
@@ -25,7 +27,7 @@ it("creates a forum topic, session row, and starts OMP", async () => {
 
 it("notifies a prepared scheduled topic before OMP startup", async () => {
   const order: string[] = [];
-  const service = new CommandService(config, { find: () => ({ id: "p", canonicalPath: "C:/project" }) } as never,
+  const service = new CommandService(config, { find: () => ({ id: "p", canonicalPath: cwd, archivedAt: null }) } as never,
     {} as never, { create: () => undefined } as never,
     { start: () => { order.push("start"); return Promise.reject(new Error("startup failed")); } } as never,
     { create: () => Promise.resolve(7), controls: () => Promise.resolve(),
@@ -34,6 +36,16 @@ it("notifies a prepared scheduled topic before OMP startup", async () => {
     order.push(`prepared:${row.threadId}`); return Promise.resolve();
   })).rejects.toThrow("OMP не запустился");
   expect(order).toEqual(["prepared:7", "start"]);
+});
+
+it("rejects a missing project directory before creating a topic", async () => {
+  const topics = { create: jest.fn(() => Promise.resolve(7)), controls: jest.fn(),
+    close: jest.fn(), delete: jest.fn() };
+  const service = new CommandService(config, {
+    find: () => ({ id: "p", canonicalPath: join(cwd, `missing-project-${Date.now()}`), archivedAt: null }),
+  } as never, {} as never, {} as never, {} as never, topics);
+  await expect(service.createChat("p", "Work")).rejects.toThrow("Каталог проекта недоступен");
+  expect(topics.create).not.toHaveBeenCalled();
 });
 
 it("lists projects and rejects unknown project", async () => {

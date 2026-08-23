@@ -55,7 +55,9 @@ export class ScheduledTaskService {
   async execute(claim: ScheduledRunClaim): Promise<void> {
     const results = await Promise.allSettled(claim.targets.map((target) => this.executeTarget(claim, target)));
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
-    if (failures.length) throw new AggregateError(failures.map(() => new Error("Scheduled target failed")), `Не выполнено проектов: ${failures.length}`);
+    if (!failures.length) return;
+    const errors = failures.map(({ reason }) => reason instanceof Error ? reason : new Error(String(reason)));
+    throw new AggregateError(errors, `Не выполнено проектов: ${errors.length}. Первая ошибка: ${errors[0]!.message}`);
   }
   private async executeTarget(claim: ScheduledRunClaim, target: ScheduledTaskTarget): Promise<void> {
     let sessionId: string | null = null; let progress: ScheduledTaskProgress | undefined;
@@ -70,11 +72,12 @@ export class ScheduledTaskService {
       });
       sessionId = created.row.id;
       await this.sessions.acceptScheduled(sessionId, buildScheduledPrompt(target.prompt, claim.task.name), turnId);
-      await progress?.finish(); this.repository.recordResult(claim.task.id, target.projectId, claim.dueAt, "completed", sessionId, null);
+      await progress?.finish().catch(() => undefined);
+      this.repository.recordResult(claim.task.id, target.projectId, claim.dueAt, "completed", sessionId, null);
     } catch (error) {
-      await progress?.finish("Агент не смог обработать задачу.");
-      this.repository.recordResult(claim.task.id, target.projectId, claim.dueAt, "failed", sessionId,
-        error instanceof Error ? error.message : String(error));
+      const reason = error instanceof Error ? error.message : String(error);
+      await progress?.finish(`Агент не смог обработать задачу:\n${reason}`.slice(0, 4_000)).catch(() => undefined);
+      this.repository.recordResult(claim.task.id, target.projectId, claim.dueAt, "failed", sessionId, reason);
       throw error;
     } finally {
       if (onEvent) this.sessions.off("agentEvent", onEvent);

@@ -66,7 +66,7 @@ it("creates independent chats with project-specific prompts and records partial 
   const task = service.save({ name: "Reports", schedule: { kind: "daily", localTime: "09:00" }, timezone: "UTC",
     titleTemplate: "{task} — {date} {time}", catchUp: true,
     targets: [{ projectId: "a", prompt: "Prompt A" }, { projectId: "b", prompt: "Prompt B" }] });
-  await expect(service.runNow(task.id)).rejects.toThrow("Не выполнено проектов: 1");
+  await expect(service.runNow(task.id)).rejects.toThrow("Telegram unavailable");
   expect(commands.createChat).toHaveBeenCalledTimes(2);
   expect(sent).toHaveLength(1); expect(sent[0]?.[1]).toContain("Prompt A");
   const statuses = db.prepare("SELECT project_id AS projectId,status FROM scheduled_task_runs ORDER BY project_id").all();
@@ -137,4 +137,25 @@ it("shows scheduled progress, forwards agent stages, and removes the indicator a
   expect(progress.progress).toHaveBeenCalledWith({ type: "tool_execution_start", toolName: "grep" });
   expect(sessions.acceptScheduled).toHaveBeenCalledWith("session", expect.stringContaining("go"), expect.any(String));
   expect(progress.finish).toHaveBeenCalledWith(); expect(sessions.listenerCount("agentEvent")).toBe(0);
+});
+
+it("retains a scheduled startup error in the topic indicator and run history", async () => {
+  const db = new Database(":memory:"); db.pragma("foreign_keys = ON"); migrate(db); const projects = new ProjectRepository(db);
+  projects.create({ id: "p", displayName: "P", canonicalPath: "/p", origin: "existing",
+    createdAt: 1, updatedAt: 1, archivedAt: null });
+  const repository = new ScheduledTaskRepository(db);
+  const commands = { createChat: async (_projectId: string, _title: string,
+    onPrepared: (row: { id: string; threadId: number }) => Promise<void>) => {
+    const row = { id: "session", threadId: 77 }; await onPrepared(row); throw new Error("startup cwd is missing");
+  } };
+  const sessions = new EventEmitter();
+  const progress = { turn: jest.fn(), start: jest.fn(() => Promise.resolve()), progress: jest.fn(),
+    finish: jest.fn(() => Promise.resolve()) };
+  const service = new ScheduledTaskService(repository, projects, commands as never, sessions as never, () => progress);
+  const task = service.save({ name: "Failure", schedule: { kind: "daily", localTime: "09:00" }, timezone: "UTC",
+    titleTemplate: "{task}", catchUp: true, targets: [{ projectId: "p", prompt: "go" }] });
+  await expect(service.runNow(task.id)).rejects.toThrow("startup cwd is missing");
+  expect(progress.finish).toHaveBeenCalledWith(expect.stringContaining("startup cwd is missing"));
+  expect(db.prepare("SELECT status,error FROM scheduled_task_runs").get())
+    .toEqual({ status: "failed", error: "startup cwd is missing" });
 });

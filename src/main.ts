@@ -36,8 +36,7 @@ import type { AppConfig } from "./config/schema.js";
 import { ScheduledTaskService } from "./application/scheduledTaskService.js";
 import { ScheduledTaskScheduler } from "./application/scheduledTaskScheduler.js";
 import { ProcessingIndicator } from "./telegram/processingIndicator.js";
-import { topicControlPanel } from "./telegram/menuCards.js";
-import { replyOptions } from "./telegram/ui.js";
+import { topicReplyKeyboard } from "./telegram/replyKeyboards.js";
 
 const logger = pino({ redact: ["telegramBotToken", "token", "*.token", "*.body", "*.image", "*.account"] });
 function createMirror(config: AppConfig, sessions: SessionRepository, projects: ProjectRepository): SessionMirrorService {
@@ -49,8 +48,9 @@ function topicFactory(bot: Bot, chatId: bigint) {
   return {
     create: async (title: string) => (await bot.api.createForumTopic(id, title)).message_thread_id,
     controls: async (threadId: number) => {
-      const panel = topicControlPanel();
-      await bot.api.sendMessage(id, panel.text, { ...replyOptions(panel), message_thread_id: threadId });
+      await bot.api.sendMessage(id, "Тема готова. Используйте кнопки под полем ввода.", {
+        reply_markup: topicReplyKeyboard(), message_thread_id: threadId,
+      });
     },
     close: async (threadId: number) => { await bot.api.closeForumTopic(id, threadId); },
     delete: async (threadId: number) => { await bot.api.deleteForumTopic(id, threadId); },
@@ -62,9 +62,10 @@ function taskRuntime(repository: ScheduledTaskRepository, projects: ProjectRepos
     new ProcessingIndicator({ directApi: true, api: bot.api, chatId: config.telegramChatId.toString() }, threadId,
       config.statusEditIntervalMs, Date.now, false));
   const scheduler = new ScheduledTaskScheduler(repository, tasks, (error) => {
-    logger.error({ error }, "Scheduled task execution failed");
+    logger.error({ err: error }, "Scheduled task execution failed");
+    const reason = error instanceof Error ? error.message : String(error);
     void bot.api.sendMessage(config.telegramChatId.toString(),
-      "Не удалось выполнить задачу по времени. Откройте /menu → Задачи по времени.").catch(() => undefined);
+      `Не удалось выполнить задачу по времени. ${reason}\nОткройте /menu → Задачи по времени.`.slice(0, 4_000)).catch(() => undefined);
   });
   return { tasks, scheduler };
 }

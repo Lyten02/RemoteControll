@@ -27,7 +27,14 @@ export class OmpSupervisor extends EventEmitter {
     this.child = child;
     child.once("exit", (code, signal) => this.emit("exit", { code, signal }));
     child.stderr.on("data", (data) => this.emit("stderr", String(data)));
-    return Promise.resolve(child);
+    return new Promise((resolve, reject) => {
+      let started = false;
+      child.once("spawn", () => { started = true; resolve(child); });
+      child.on("error", (error) => {
+        if (!started) reject(error);
+        else this.emit("processError", error);
+      });
+    });
   }
   async stop(graceMs = 5_000): Promise<void> {
     const child = this.child;
@@ -58,7 +65,8 @@ export async function waitForReady(reader: JsonLineReader, child?: ChildProcessW
     const exited = (code: number | null, signal: NodeJS.Signals | null) =>
       finish(new Error(`OMP exited before RPC ready (code=${String(code)}, signal=${String(signal)})`));
     const timer = setTimeout(() => finish(new Error("OMP RPC ready timeout")), timeoutMs);
-    child?.once("exit", exited);
+    if (child && (child.exitCode !== null || child.signalCode !== null)) exited(child.exitCode, child.signalCode);
+    else child?.once("exit", exited);
     reader.on("frame", (frame) => { const parsed = readyFrame.safeParse(frame); if (parsed.success) finish(undefined, parsed.data); });
     reader.once("error", (error) => finish(error as Error));
   });
