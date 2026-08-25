@@ -16,7 +16,7 @@ it("migrates deterministically and stores projects", () => {
   projects.create({ id: "p", displayName: "Project", canonicalPath: "/project", origin: "existing",
     createdAt: 1, updatedAt: 1, archivedAt: null });
   expect(projects.find("p")?.displayName).toBe("Project");
-  expect((db.prepare("SELECT version FROM schema_version").get() as { version: number }).version).toBe(10);
+  expect((db.prepare("SELECT version FROM schema_version").get() as { version: number }).version).toBe(11);
 });
 
 it("archives legacy non-OMP sessions when migrating to the OMP-only schema", () => {
@@ -82,6 +82,12 @@ it("atomically records a started OMP session identity and process", () => {
   expect(sessions.find("s")).toMatchObject({ sessionId: "omp-1", sessionFile: "session.jsonl",
     childPid: 123, state: "idle", lastError: null, processStartedAt: "token",
     processSessionIdentity: "omp-1", processExecutable: "C:/omp.exe", daemonInstanceId: "daemon-1" });
+  sessions.updateModel("s", "openai", "gpt-5.6");
+  sessions.updateThinking("s", "high");
+  expect(sessions.find("s")).toMatchObject({ provider: "openai", model: "gpt-5.6",
+    thinking: "high", agentRole: "custom" });
+  sessions.updateAgentRole("s", "slow");
+  expect(sessions.find("s")).toMatchObject({ provider: null, model: null, agentRole: "slow" });
   sessions.create({ ...noProcess, id: "pending", chatId: "-1", threadId: 3, projectId: "p", sessionId: null,
     sessionFile: null, title: "Pending OMP", state: "starting", model: null,
     thinking: "medium", maxTime: 1000, childPid: null, lastActivity: 1, lastError: null });

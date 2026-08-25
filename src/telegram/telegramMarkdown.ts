@@ -118,3 +118,13 @@ export function telegramMarkdownChunks(source: string, limit = 4096): FormattedT
   }
   return chunks;
 }
+
+export function telegramPlainTextChunks(source: string, limit = 4096): string[] {
+  if (limit < 1) throw new RangeError("Telegram chunk limit must be positive");
+  const chunks: string[] = [];
+  for (let start = 0; start < source.length;) {
+    const end = cutAt(source, start, limit);
+    chunks.push(source.slice(start, end)); start = end;
+  }
+  return chunks;
+}

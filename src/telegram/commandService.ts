@@ -6,13 +6,15 @@ import type { SessionController } from "../application/sessionController.js";
 import { resolveAllowedExistingPath } from "../security/pathPolicy.js";
 import { card, code, type UiCard } from "./ui.js";
 import { projectCreatedCard, projectsCard } from "./projectCards.js";
+import type { TopicVisualStatus } from "./topicStatus.js";
 
 export type CommandReply = UiCard;
 export interface TopicFactory {
-  create(title: string): Promise<number>;
+  create(title: string, status?: TopicVisualStatus): Promise<number>;
   controls(threadId: number): Promise<void>;
   close(threadId: number): Promise<void>;
   delete(threadId: number): Promise<void>;
+  status(threadId: number, status: TopicVisualStatus): Promise<void>;
 }
 
 export class CommandService {
@@ -33,7 +35,8 @@ export class CommandService {
       `Статус: запущен`, `ID сессии: ${code(row.id)}`]);
   }
   async createChat(projectId: string, title: string,
-    onPrepared?: (row: TopicSessionRecord) => Promise<void>): Promise<{ project: ProjectRecord; row: TopicSessionRecord }> {
+    onPrepared?: (row: TopicSessionRecord) => Promise<void>, initialStatus: TopicVisualStatus = "empty"):
+    Promise<{ project: ProjectRecord; row: TopicSessionRecord }> {
     const project = this.resolveProject(projectId);
     if (!project || project.archivedAt != null) throw new Error("Проект не найден. Откройте /menu и выберите проект кнопкой.");
     let cwd: string;
@@ -41,12 +44,13 @@ export class CommandService {
     catch (error) {
       throw new Error(`Каталог проекта недоступен: ${error instanceof Error ? error.message : String(error)}`);
     }
-    const threadId = await this.topics.create(title); const now = Date.now();
+    const threadId = await this.topics.create(title, initialStatus); const now = Date.now();
     const row: TopicSessionRecord = { id: `${this.config.telegramChatId}:${threadId}`, chatId: String(this.config.telegramChatId), threadId,
-      projectId, sessionId: null, sessionFile: null, title, state: "new", model: this.config.defaultModel ?? null,
-      thinking: this.config.defaultThinking, maxTime: this.config.defaultMaxTime,
-      childPid: null, createdAt: now, processStartedAt: null, processSessionIdentity: null,
-      processExecutable: null, daemonInstanceId: null, lastActivity: now, lastError: null };
+      projectId, sessionId: null, sessionFile: null, title, state: "new", provider: null,
+      model: this.config.defaultModel ?? null, thinking: this.config.defaultThinking, agentRole: "default",
+      maxTime: this.config.defaultMaxTime, childPid: null, createdAt: now, processStartedAt: null,
+      processSessionIdentity: null, processExecutable: null, daemonInstanceId: null,
+      lastActivity: now, lastError: null };
     this.sessions.create(row);
     try {
       await this.topics.controls(threadId);
@@ -55,9 +59,12 @@ export class CommandService {
     }
     await onPrepared?.(row);
     try {
-      await this.controller.start(row, { cwd, thinking: row.thinking,
-        maxTimeMs: row.maxTime, ...(row.model ? { model: row.model } : {}), ...(this.config.ompProfile ? { profile: this.config.ompProfile } : {}) });
+      await this.controller.start(row, { cwd, thinking: row.thinking, maxTimeMs: row.maxTime,
+        ...(row.agentRole ? { agentRole: row.agentRole } : {}),
+        ...(row.provider ? { provider: row.provider } : {}), ...(row.model ? { model: row.model } : {}),
+        ...(this.config.ompProfile ? { profile: this.config.ompProfile } : {}) });
     } catch (error) {
+      await this.topics.status(threadId, "failed").catch(() => undefined);
       throw new Error(`Тема создана, но OMP не запустился: ${error instanceof Error ? error.message : String(error)}. Откройте тему и повторите запуск после исправления.`);
     }
     return { project, row };

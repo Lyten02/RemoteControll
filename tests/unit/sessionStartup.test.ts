@@ -45,6 +45,67 @@ it("starts a fresh inactive topic before dispatching its first prompt", async ()
   expect(prompts).toHaveLength(1);
   expect(states.map((values) => values[1])).toEqual(["starting", "running", "idle"]);
 });
+it("publishes exact per-turn usage deltas and final context", async () => {
+  const snapshots = [
+    { sessionId: "fresh", toolCalls: 4, premiumRequests: 2, cost: 0.1,
+      tokens: { input: 100, output: 20, reasoning: 5, cacheRead: 30, cacheWrite: 0, total: 155 } },
+    { sessionId: "fresh", toolCalls: 7, premiumRequests: 3, cost: 0.125,
+      tokens: { input: 350, output: 90, reasoning: 25, cacheRead: 80, cacheWrite: 10, total: 555 } },
+  ];
+  class StatisticsPort extends EventEmitter {
+    start() { return Promise.resolve({ sessionId: "fresh", sessionFile: "fresh.jsonl" }); }
+    prompt() { return Promise.resolve({ text: "done" }); }
+    getSessionStats() { return Promise.resolve(snapshots.shift()!); }
+    getState() {
+      return Promise.resolve({ sessionId: "fresh", sessionFile: "fresh.jsonl", tokensPerSecond: 42.5,
+        contextUsage: { tokens: 50_000, contextWindow: 200_000, percent: 25 } });
+    }
+    getMessagesPage() { return Promise.resolve({ messages: [] }); }
+  }
+  const repository = { find: () => row, updateState: jest.fn(), updateIdentity: jest.fn(),
+    markStarted: jest.fn() };
+  const controller = new SessionController(repository as never, () => new StatisticsPort() as never, 4, 10);
+  const responses: Array<Record<string, unknown>> = [];
+  controller.on("response", (event) => responses.push(event as Record<string, unknown>));
+  await controller.accept("session", [] as never, {
+    cwd: "C:/Project", thinking: "medium", maxTimeMs: 3_600_000,
+  });
+  expect(responses).toHaveLength(1);
+  expect(responses[0]).toMatchObject({
+    sessionId: "session", text: "done",
+    statistics: {
+      contextUsage: { tokens: 50_000, contextWindow: 200_000, percent: 25 },
+      tokens: { input: 250, output: 70, reasoning: 20, cacheRead: 50, cacheWrite: 10, total: 400 },
+      toolCalls: 3, premiumRequests: 1, tokensPerSecond: 42.5,
+    },
+  });
+  expect((responses[0]?.statistics as { cost: number }).cost).toBeCloseTo(0.025);
+  expect((responses[0]?.statistics as { elapsedMs: number }).elapsedMs).toBeGreaterThanOrEqual(0);
+});
+
+
+it("publishes terminal assistant errors found in OMP message history", async () => {
+  class ErrorCompletionPort extends EventEmitter {
+    readonly backend = "omp" as const;
+    start() { return Promise.resolve({ sessionId: "fresh", sessionFile: "fresh.jsonl" }); }
+    prompt() { return Promise.resolve({}); }
+    getState() { return Promise.resolve({ sessionId: "fresh", sessionFile: "fresh.jsonl" }); }
+    getMessagesPage() {
+      return Promise.resolve({ messages: [{ role: "assistant", content: [], stopReason: "error",
+        errorMessage: "Cloud Code Assist API error (429): quota exhausted", errorStatus: 429 }] });
+    }
+  }
+  const repository = { find: () => row, updateState: () => undefined, updateIdentity: () => undefined,
+    markStarted: () => undefined };
+  const controller = new SessionController(repository as never, () => new ErrorCompletionPort() as never, 4, 10);
+  const responses: unknown[] = []; controller.on("response", (event) => responses.push(event));
+  await controller.accept("session", [] as never, {
+    cwd: "C:/Project", thinking: "medium", maxTimeMs: 3_600_000,
+  });
+  expect(responses).toEqual([{ sessionId: "session", error: {
+    message: "Cloud Code Assist API error (429): quota exhausted", status: 429,
+  } }]);
+});
 
 it("resumes an inactive saved topic before dispatching its next message", async () => {
   const prompts: unknown[][] = []; const resumes: string[] = [];

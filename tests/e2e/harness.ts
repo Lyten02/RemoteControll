@@ -24,6 +24,7 @@ import { CollabService } from "../../src/application/collabService.js";
 import { OutboundAttachmentSender } from "../../src/telegram/outboundAttachment.js";
 import { ShareCommand } from "../../src/telegram/shareCommand.js";
 import { topicReplyKeyboard } from "../../src/telegram/replyKeyboards.js";
+import { AgentSettings } from "../../src/telegram/agentSettings.js";
 
 const fixture = resolve("tests/fixtures/fake-omp-e2e.mjs");
 export interface ApiCall { method: string; payload: Record<string, unknown> }
@@ -100,12 +101,14 @@ export async function createE2eRuntime(existingRoot?: string): Promise<E2eRuntim
         { reply_markup: topicReplyKeyboard(), message_thread_id: threadId });
     },
     close: async (threadId: number) => { await bot.api.closeForumTopic(-1001, threadId); },
-    delete: async (threadId: number) => { await bot.api.deleteForumTopic(-1001, threadId); } };
+    delete: async (threadId: number) => { await bot.api.deleteForumTopic(-1001, threadId); },
+    status: () => Promise.resolve() };
   const projectService = new ProjectService(projects, config.workspaceRoots);
   const commands = new CommandService(config, projects, projectService, sessions, controller, topics);
   const lifecycle = new LifecycleCommands(config, projects, sessions, controller, topics, mirror);
   const diagnostics = new DiagnosticCommands(config, projects, sessions); const collab = new CollabService(controller);
   registerHandlers(bot, config, controller, { commands, lifecycle, diagnostics, share: new ShareCommand(collab),
+    agentSettings: new AgentSettings(sessions, controller),
     hotReload: { build: () => Promise.resolve(), restart: () => undefined } as never,
     inboundFiles: { load: (envelope: { attachments: Record<string, unknown>[] }, cwd: string) => Promise.resolve({
       ...envelope, attachments: envelope.attachments.map((attachment) => ({ ...attachment,

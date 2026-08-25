@@ -1,11 +1,16 @@
-import { hasSessionIdentity, type OmpState } from "../omp/port.js";
+import { hasSessionIdentity, type OmpContextUsage, type OmpSessionStats, type OmpState,
+  type OmpTokenUsage } from "../omp/port.js";
 import type { PromptContent } from "../omp/rpcTypes.js";
-import { latestAssistantTextAcrossPages } from "../omp/assistantText.js";
+import { latestAssistantOutcomeAcrossPages } from "../omp/assistantText.js";
 import type { SessionRepository, TopicSessionRecord } from "../persistence/sessions.js";
 import type { SessionLifecycles } from "./sessionLifecycle.js";
 import { resultText, sendSessionAttachments, type HostToolExecutor } from "./sessionIo.js";
 
 export interface QueuedTurn { id: string; content: PromptContent[] }
+export interface TurnStatistics {
+  elapsedMs: number; contextUsage?: OmpContextUsage; tokens?: OmpTokenUsage;
+  toolCalls?: number; premiumRequests?: number; cost?: number; tokensPerSecond?: number;
+}
 export interface ActiveSession {
   port: import("../omp/port.js").OmpSessionPort; record: TopicSessionRecord; cwd: string;
   queue: QueuedTurn[]; streaming: boolean; currentTurnId?: string;
@@ -46,20 +51,67 @@ function continueQueue(session: ActiveSession, context: TurnContext): void {
   const slot = context.lifecycles.get(session.record.id);
   if (slot) context.lifecycles.markIdle(slot);
 }
+async function sessionStats(session: ActiveSession): Promise<OmpSessionStats | undefined> {
+  return session.port.getSessionStats?.().catch(() => undefined);
+}
+
+function delta(current: number, previous: number): number {
+  return Math.max(0, current - previous);
+}
+
+function statistics(elapsedMs: number, before: OmpSessionStats | undefined, after: OmpSessionStats | undefined,
+  state: OmpState): TurnStatistics {
+  const contextUsage = state.contextUsage ?? after?.contextUsage;
+  const comparable = before !== undefined && after !== undefined && before.sessionId === after.sessionId;
+  const tokens = comparable ? {
+    input: delta(after.tokens.input, before.tokens.input),
+    output: delta(after.tokens.output, before.tokens.output),
+    reasoning: delta(after.tokens.reasoning, before.tokens.reasoning),
+    cacheRead: delta(after.tokens.cacheRead, before.tokens.cacheRead),
+    cacheWrite: delta(after.tokens.cacheWrite, before.tokens.cacheWrite),
+    total: delta(after.tokens.total, before.tokens.total),
+  } : undefined;
+  const tokensPerSecond = typeof state.tokensPerSecond === "number" && Number.isFinite(state.tokensPerSecond) &&
+    state.tokensPerSecond >= 0 ? state.tokensPerSecond : undefined;
+  return {
+    elapsedMs: Math.max(0, elapsedMs),
+    ...(contextUsage ? { contextUsage } : {}),
+    ...(tokens ? { tokens } : {}),
+    ...(comparable ? {
+      toolCalls: delta(after.toolCalls, before.toolCalls),
+      premiumRequests: delta(after.premiumRequests, before.premiumRequests),
+      cost: delta(after.cost, before.cost),
+    } : {}),
+    ...(tokensPerSecond === undefined ? {} : { tokensPerSecond }),
+  };
+}
+
 
 export async function runSessionTurn(session: ActiveSession, turn: QueuedTurn, context: TurnContext): Promise<void> {
   if (context.closing()) throw new Error("Session controller is shutting down");
   session.streaming = true; session.currentTurnId = turn.id; context.lifecycles.markRunning(session.record.id);
   context.sessions.updateState(session.record.id, "running", session.record.childPid);
+  context.emit("turnStarted", { sessionId: session.record.id });
+  const startedAt = performance.now();
   try {
+    const statsBefore = await sessionStats(session);
     const result = await session.port.prompt(turn.content);
+    const elapsedMs = performance.now() - startedAt;
     if (context.closing()) return;
     await sendSessionAttachments(context.executeHostTool, session.record, session.cwd, result);
-    const state = await session.port.getState();
+    const [state, statsAfter] = await Promise.all([session.port.getState(), sessionStats(session)]);
     if (context.closing()) return;
     updateIdentity(session, state, context);
-    const text = resultText(result) ?? await latestAssistantTextAcrossPages((cursor) => session.port.getMessagesPage(cursor));
-    if (!context.closing()) context.emit("response", { sessionId: session.record.id, text });
+    const directText = resultText(result);
+    const outcome = directText
+      ? { text: directText }
+      : await latestAssistantOutcomeAcrossPages((cursor) => session.port.getMessagesPage(cursor));
+    if (!context.closing()) {
+      const response = "error" in outcome
+        ? { sessionId: session.record.id, ...outcome }
+        : { sessionId: session.record.id, ...outcome, statistics: statistics(elapsedMs, statsBefore, statsAfter, state) };
+      context.emit("response", response);
+    }
   } catch (error) {
     await handleTurnFailure(session, context, error);
   } finally {

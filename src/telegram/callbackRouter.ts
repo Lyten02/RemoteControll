@@ -1,7 +1,9 @@
 import type { Bot } from "grammy";
 import type { CommandService } from "./commandService.js";
 import type { SessionController } from "../application/sessionController.js";
+import type { LifecycleCommands } from "./lifecycleCommands.js";
 import { errorCard, replyOptions } from "./ui.js";
+import { registerTopicDeletionCallbacks } from "./topicDeletionCallbacks.js";
 import { projectCard } from "./projectCards.js";
 
 import type { ProcessingIndicator } from "./processingIndicator.js";
@@ -11,25 +13,30 @@ export const queuedMessageKey = (chatId: number, threadId: number, queueId: stri
   `${chatId}:${threadId}:${queueId}`;
 
 export function registerCallbacks(bot: Bot, commands: CommandService, sessions: SessionController,
-  queuedMessages: QueuedMessageRegistry, indicators: ProcessingIndicatorRegistry = new Map()): void {
+  queuedMessages: QueuedMessageRegistry, indicators: ProcessingIndicatorRegistry = new Map(), lifecycle?: LifecycleCommands): void {
   bot.callbackQuery("projects:list", async (context) => {
     const item = commands.projectsList();
+    await context.answerCallbackQuery();
     await context.editMessageText(item.text, replyOptions(item)).catch((error: unknown) => {
       if (!(error instanceof Error) || !error.message.includes("message is not modified")) throw error;
     });
-    await context.answerCallbackQuery();
   });
   bot.callbackQuery(/^project:(.+)$/, async (context) => {
     const project = commands.project(context.match[1]!);
-    if (!project) { const item = errorCard("Проект больше не существует."); await context.editMessageText(item.text, replyOptions(item)); }
-    else { const item = projectCard(project); await context.editMessageText(item.text, replyOptions(item)); }
-    await context.answerCallbackQuery();
+    const item = project ? projectCard(project) : errorCard("Проект больше не существует.");
+    await context.answerCallbackQuery(); await context.editMessageText(item.text, replyOptions(item));
   });
   bot.callbackQuery(/^newchat:(.+)$/, async (context) => {
-    try { const project = commands.project(context.match[1]!); if (!project) throw new Error("Проект не найден");
-      await context.answerCallbackQuery({ text: "Создаю тему…" }); const item = await commands.newChat(project.id, project.displayName);
+    const project = commands.project(context.match[1]!);
+    if (!project) { await context.answerCallbackQuery({ text: "Проект не найден", show_alert: true }); return; }
+    await context.answerCallbackQuery({ text: "Создаю тему…" });
+    try {
+      const item = await commands.newChat(project.id, project.displayName);
       await context.editMessageText(item.text, replyOptions(item));
-    } catch (error) { await context.answerCallbackQuery({ text: error instanceof Error ? error.message : "Ошибка", show_alert: true }); }
+    } catch (error) {
+      const item = errorCard(error instanceof Error ? error.message : String(error));
+      await context.reply(item.text, replyOptions(item));
+    }
   });
   bot.callbackQuery("status:stage", async (context) => {
     await context.answerCallbackQuery({ text: "Текущий этап работы агента. Сообщение исчезнет после ответа." });
@@ -37,18 +44,17 @@ export function registerCallbacks(bot: Bot, commands: CommandService, sessions: 
   bot.callbackQuery(/^status:refresh:(.+)$/, async (context) => {
     const threadId = context.callbackQuery.message?.message_thread_id;
     const key = context.chat && threadId ? `${context.chat.id}:${threadId}:${context.match[1]}` : "";
-    const refreshed = await indicators.get(key)?.refresh() ?? false;
-    await context.answerCallbackQuery(refreshed
-      ? { text: "Статус обновлён." }
-      : { text: "Задача уже завершена.", show_alert: true });
+    const indicator = indicators.get(key);
+    if (!indicator) { await context.answerCallbackQuery({ text: "Задача уже завершена.", show_alert: true }); return; }
+    await context.answerCallbackQuery({ text: "Обновляю статус…" });
+    await indicator.refresh();
   });
   bot.callbackQuery(/^queue:stop:(.+)$/, async (context) => {
     const threadId = context.callbackQuery.message?.message_thread_id;
     if (!context.chat || !threadId) return context.answerCallbackQuery();
+    await context.answerCallbackQuery({ text: "Останавливаю задачу…" });
     const stopped = await sessions.abortTurn(`${context.chat.id}:${threadId}`, context.match[1]!);
-    await context.answerCallbackQuery(stopped
-      ? { text: "Текущая задача остановлена." }
-      : { text: "Эта кнопка больше не относится к активной задаче.", show_alert: true });
+    if (!stopped) await context.reply("Эта кнопка больше не относится к активной задаче.");
   });
   bot.callbackQuery(/^queue:delete:(.+)$/, async (context) => {
     const threadId = context.callbackQuery.message?.message_thread_id;
@@ -60,8 +66,9 @@ export function registerCallbacks(bot: Bot, commands: CommandService, sessions: 
       await context.answerCallbackQuery({ text: "Сообщение уже покинуло очередь.", show_alert: true }); return;
     }
     queuedMessages.delete(key);
+    await context.answerCallbackQuery({ text: "Сообщение удалено из очереди." });
     await Promise.all(messageIds.map((messageId) => context.api.deleteMessage(context.chat!.id, messageId).catch(() => undefined)));
     await context.deleteMessage().catch(() => undefined);
-    await context.answerCallbackQuery({ text: "Сообщение удалено из очереди." });
   });
+  registerTopicDeletionCallbacks(bot, lifecycle);
 }

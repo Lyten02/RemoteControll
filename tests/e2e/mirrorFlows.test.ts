@@ -40,7 +40,8 @@ it("assigns distinct safe directories to multiple and traversal-like logical ses
 it("keeps a successful Telegram turn successful when mirror storage is unwritable", async () => {
   runtime = await createE2eRuntime(); await writeFile(runtime.mirrorRoot, "blocked");
   await runtime.update("/newchat p Fault"); await runtime.update("still answer", { thread: 50 });
-  await runtime.waitFor(() => runtime!.api.calls.some((call) => call.method === "sendMessage" && call.payload.text === "E2E answer"));
+  await runtime.waitFor(() => runtime!.api.calls.some((call) => call.method === "sendMessage" &&
+    String(call.payload.text).startsWith("E2E answer")));
   expect(runtime.sessions.find("-1001:50")?.state).toBe("idle");
 });
 

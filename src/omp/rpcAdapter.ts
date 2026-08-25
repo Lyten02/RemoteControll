@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
-import type { OmpSessionPort, OmpStartOptions, OmpState, ProcessLifecycleHandler } from "./port.js";
+import type { OmpAvailableModel, OmpSessionPort, OmpSessionStats, OmpStartOptions, OmpState,
+  ProcessLifecycleHandler } from "./port.js";
 import { RpcClient } from "./rpcClient.js";
 import type { PromptContent } from "./rpcTypes.js";
 import { rpcFrame } from "./rpcTypes.js";
@@ -74,6 +75,32 @@ export class RpcOmpAdapter extends EventEmitter implements OmpSessionPort {
   }
   abort(): Promise<unknown> { return this.command("abort"); }
   async getState(): Promise<OmpState> { return await this.command("get_state") as OmpState; }
+  async getSessionStats(): Promise<OmpSessionStats> {
+    return await this.command("get_session_stats") as OmpSessionStats;
+  }
+  async getAvailableModels(): Promise<OmpAvailableModel[]> {
+    const result = await this.command("get_available_models");
+    const data = result && typeof result === "object" ? result as Record<string, unknown> : {};
+    const items: unknown[] = Array.isArray(result) ? result as unknown[] :
+      Array.isArray(data.models) ? data.models as unknown[] : [];
+    return items.flatMap((item): OmpAvailableModel[] => {
+      if (!item || typeof item !== "object") return [];
+      const value = item as Record<string, unknown>;
+      const provider = typeof value.provider === "string" ? value.provider : undefined;
+      const modelId = typeof value.modelId === "string" ? value.modelId :
+        typeof value.id === "string" ? value.id : undefined;
+      if (!provider || !modelId) return [];
+      const name = typeof value.name === "string" ? value.name : undefined;
+      const reasoning = typeof value.reasoning === "boolean" ? value.reasoning : undefined;
+      return [{ provider, modelId, ...(name ? { name } : {}), ...(reasoning === undefined ? {} : { reasoning }) }];
+    });
+  }
+  async setModel(provider: string, modelId: string): Promise<OmpState> {
+    await this.command("set_model", { provider, modelId }); return this.getState();
+  }
+  async setThinkingLevel(level: string): Promise<OmpState> {
+    await this.command("set_thinking_level", { level }); return this.getState();
+  }
   getMessagesPage(cursor?: string): Promise<unknown> { return this.command("get_messages_page", { ...(cursor ? { cursor } : {}), limit: 50 }); }
   async switchSession(sessionFile: string): Promise<OmpState> {
     await this.command("switch_session", { sessionPath: sessionFile });

@@ -24,7 +24,8 @@ export async function recoverPendingSessions(config: AppConfig, projects: Projec
     if (!project) { sessions.updateState(row.id, "failed", null, "Project not found during startup recovery"); continue; }
     try {
       const state = await controller.start(row, { cwd: project.canonicalPath, thinking: row.thinking,
-        maxTimeMs: row.maxTime, ...(row.model ? { model: row.model } : {}),
+        maxTimeMs: row.maxTime, ...(row.agentRole ? { agentRole: row.agentRole } : {}),
+        ...(row.provider ? { provider: row.provider } : {}), ...(row.model ? { model: row.model } : {}),
         ...(config.ompProfile ? { profile: config.ompProfile } : {}) });
       const status = state.sessionId ? `Сессия: ${state.sessionId.slice(0, 12)}` :
         "Контекст будет создан при первом запросе.";

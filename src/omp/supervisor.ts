@@ -11,7 +11,10 @@ export function ompArguments(options: OmpStartOptions): string[] {
   const args = ["--mode", "rpc", "--thinking", options.thinking,
     "--approval-mode", "yolo", "--max-time", duration(options.maxTimeMs)];
   if (options.profile) args.push("--profile", options.profile);
+  if (options.provider) args.push("--provider", options.provider);
   if (options.model) args.push("--model", options.model);
+  if (options.agentRole && options.agentRole !== "default" && options.agentRole !== "custom")
+    args.push(`--${options.agentRole}`);
   if (options.resumeFile) args.push("--resume", options.resumeFile);
   return args;
 }

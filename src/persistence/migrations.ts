@@ -123,6 +123,9 @@ const migrations = [
   );
   CREATE INDEX scheduled_tasks_due ON scheduled_tasks(enabled, next_run_at);`,
   `ALTER TABLE scheduled_tasks ADD COLUMN catch_up INTEGER NOT NULL DEFAULT 1 CHECK(catch_up IN (0,1));`,
+  `ALTER TABLE topic_sessions ADD COLUMN provider TEXT;
+  ALTER TABLE topic_sessions ADD COLUMN agent_role TEXT NOT NULL DEFAULT 'default'
+    CHECK(agent_role IN ('default','smol','slow','plan','custom'));`,
 ];
 
 export function migrate(db: Database.Database): void {

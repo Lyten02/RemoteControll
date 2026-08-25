@@ -1,4 +1,4 @@
-import { latestAssistantText, latestAssistantTextAcrossPages } from "../../src/omp/assistantText.js";
+import { latestAssistantOutcomeAcrossPages, latestAssistantText, latestAssistantTextAcrossPages } from "../../src/omp/assistantText.js";
 
 it("returns the latest assistant text and skips tool calls", () => {
   const payload = { messages: [
@@ -36,6 +36,27 @@ it("returns the latest assistant text from the final message page", async () => 
 
   expect(text).toBe("translated plan\n\ntranslation complete");
   expect(requested).toEqual([undefined, "page-2"]);
+});
+
+it("returns the terminal OMP error from the latest user turn", async () => {
+  const outcome = await latestAssistantOutcomeAcrossPages(() => Promise.resolve({
+    messages: [
+      { role: "assistant", content: [{ type: "text", text: "old response" }] },
+      { role: "user", content: [{ type: "text", text: "new request" }] },
+      { role: "assistant", content: [], stopReason: "error",
+        errorMessage: "Cloud Code Assist API error (429): quota exhausted",
+        errorStatus: 429, errorId: 659456, errorStack: "ProviderError: quota exhausted\n    at request (provider.js:42:7)" },
+    ],
+  }));
+
+  expect(outcome).toEqual({
+    error: {
+      message: "Cloud Code Assist API error (429): quota exhausted",
+      status: 429,
+      id: 659456,
+      stack: "ProviderError: quota exhausted\n    at request (provider.js:42:7)",
+    },
+  });
 });
 
 it("stops when the message API repeats a cursor", async () => {

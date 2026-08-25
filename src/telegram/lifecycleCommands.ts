@@ -16,7 +16,8 @@ export class LifecycleCommands {
     const row = this.current(chatId, threadId); if (!row.sessionFile) throw new Error("Нет сохранённой OMP-сессии");
     const project = this.projects.find(row.projectId); if (!project) throw new Error("Проект не найден");
     await this.controller.resumeExisting(row, { cwd: project.canonicalPath, resumeFile: row.sessionFile,
-      thinking: row.thinking, maxTimeMs: row.maxTime, ...(row.model ? { model: row.model } : {}),
+      thinking: row.thinking, maxTimeMs: row.maxTime, ...(row.agentRole ? { agentRole: row.agentRole } : {}),
+      ...(row.provider ? { provider: row.provider } : {}), ...(row.model ? { model: row.model } : {}),
       ...(this.config.ompProfile ? { profile: this.config.ompProfile } : {}) });
     return "OMP-сессия возобновлена.";
   }
@@ -29,7 +30,8 @@ export class LifecycleCommands {
     }
     const project = this.projects.find(row.projectId); if (!project) throw new Error("Проект не найден");
     const state = await this.controller.start(row, { cwd: project.canonicalPath, thinking: row.thinking,
-      maxTimeMs: row.maxTime, ...(row.model ? { model: row.model } : {}),
+      maxTimeMs: row.maxTime, ...(row.agentRole ? { agentRole: row.agentRole } : {}),
+      ...(row.provider ? { provider: row.provider } : {}), ...(row.model ? { model: row.model } : {}),
       ...(this.config.ompProfile ? { profile: this.config.ompProfile } : {}) });
     return state.sessionId ? `OMP запущен с новым контекстом: ${state.sessionId.slice(0, 12)}` :
       "OMP готов; новый контекст будет создан при первом запросе.";
@@ -74,6 +76,15 @@ export class LifecycleCommands {
     this.sessions.updateState(row.id, "archived", null);
     await this.mirror?.sync(row.id);
   }
+  async stopSession(sessionId: string): Promise<boolean> {
+    const row = this.sessions.find(sessionId);
+    if (!row || row.state === "archived") return false;
+    await this.controller.stop(row.id);
+    await this.topics.delete(row.threadId);
+    this.sessions.updateState(row.id, "archived", null);
+    await this.mirror?.sync(row.id);
+    return true;
+  }
   async stopAll(chatId: bigint): Promise<{ deleted: number; failed: number }> {
     const rows = this.sessions.listChat(String(chatId)); let deleted = 0; let failed = 0;
     for (const row of rows) {
@@ -93,7 +104,9 @@ export class LifecycleCommands {
   }
   private startOptions(row: ReturnType<LifecycleCommands["current"]>, cwd: string): OmpStartOptions {
     return { cwd, thinking: row.thinking, maxTimeMs: row.maxTime,
-      ...(row.model ? { model: row.model } : {}), ...(this.config.ompProfile ? { profile: this.config.ompProfile } : {}) };
+      ...(row.agentRole ? { agentRole: row.agentRole } : {}),
+      ...(row.provider ? { provider: row.provider } : {}), ...(row.model ? { model: row.model } : {}),
+      ...(this.config.ompProfile ? { profile: this.config.ompProfile } : {}) };
   }
   private current(chatId: bigint, threadId?: number) {
     if (!threadId) throw new Error("Команда доступна только внутри темы");

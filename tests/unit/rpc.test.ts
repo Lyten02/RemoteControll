@@ -99,9 +99,10 @@ it("reassembles RPC v2 chunks into one logical frame", async () => {
 
 it("builds exact argv without a shell", () => {
   expect(ompArguments({ cwd: "C:/path with space", thinking: "high", maxTimeMs: 3_600_000,
-    model: "gpt-5.6", resumeFile: "C:/session path/a.jsonl" })).toEqual([
+    provider: "openai", model: "gpt-5.6", agentRole: "slow",
+    resumeFile: "C:/session path/a.jsonl" })).toEqual([
     "--mode", "rpc", "--thinking", "high", "--approval-mode", "yolo", "--max-time", "3600s",
-    "--model", "gpt-5.6", "--resume", "C:/session path/a.jsonl",
+    "--provider", "openai", "--model", "gpt-5.6", "--slow", "--resume", "C:/session path/a.jsonl",
   ]);
 });
 

@@ -1,0 +1,9 @@
+advisor:
+  enabled: true
+  syncBacklog: 3
+  immuneTurns: 3
+
+task:
+  agentAdvisor:
+    task: "on"
+    designer: "on"

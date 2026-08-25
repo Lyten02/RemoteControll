@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { InlineKeyboard } from "grammy";
 import type { ProjectRepository } from "../persistence/projects.js";
 import type { ScheduledRunClaim, ScheduledTaskRecord, ScheduledTaskRepository, ScheduledTaskTarget,
   ScheduleSpec } from "../persistence/scheduledTasks.js";
@@ -14,13 +15,14 @@ export interface ScheduledTaskInput {
 export interface ScheduledTaskDetails { task: ScheduledTaskRecord; targets: ScheduledTaskTarget[] }
 export interface ScheduledTaskProgress {
   turn(id: string): void; start(): Promise<void>; progress(event?: unknown): void;
-  finish(text?: string): Promise<void>;
+  finish(text?: string, keyboard?: InlineKeyboard): Promise<void>;
 }
 export class ScheduledTaskService {
   private changed?: () => void;
   constructor(private readonly repository: ScheduledTaskRepository, private readonly projects: ProjectRepository,
     private readonly commands: CommandService, private readonly sessions: SessionController,
-    private readonly createProgress?: (threadId: number) => ScheduledTaskProgress) {}
+    private readonly createProgress?: (threadId: number) => ScheduledTaskProgress,
+    private readonly deleteSession?: (sessionId: string) => Promise<boolean>) {}
   onChanged(listener: () => void): void { this.changed = listener; }
   list(): ScheduledTaskRecord[] { return this.repository.list(); }
   details(id: string): ScheduledTaskDetails | undefined {
@@ -69,14 +71,15 @@ export class ScheduledTaskService {
         if (!progress) return;
         progress.turn(turnId); onEvent = (payload) => progress?.progress(this.progressEvent(payload, sessionId!));
         this.sessions.on("agentEvent", onEvent); await progress.start().catch(() => undefined);
-      });
+      }, "scheduled");
       sessionId = created.row.id;
+      await this.deletePreviousTopics(claim.task.id, target.projectId, created.row.id);
       await this.sessions.acceptScheduled(sessionId, buildScheduledPrompt(target.prompt, claim.task.name), turnId);
-      await progress?.finish().catch(() => undefined);
+      await progress?.finish("Задача по времени выполнена.", this.deleteKeyboard()).catch(() => undefined);
       this.repository.recordResult(claim.task.id, target.projectId, claim.dueAt, "completed", sessionId, null);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      await progress?.finish(`Агент не смог обработать задачу:\n${reason}`.slice(0, 4_000)).catch(() => undefined);
+      await progress?.finish(`Агент не смог обработать задачу:\n${reason}`.slice(0, 4_000), this.deleteKeyboard()).catch(() => undefined);
       this.repository.recordResult(claim.task.id, target.projectId, claim.dueAt, "failed", sessionId, reason);
       throw error;
     } finally {
@@ -86,6 +89,15 @@ export class ScheduledTaskService {
   private progressEvent(payload: unknown, sessionId: string): unknown {
     if (!payload || typeof payload !== "object" || !("sessionId" in payload) || payload.sessionId !== sessionId) return undefined;
     return "event" in payload ? payload.event : undefined;
+  }
+  private deleteKeyboard(): InlineKeyboard {
+    return new InlineKeyboard().text("Удалить этот топик", "topic:delete:request");
+  }
+  private async deletePreviousTopics(taskId: string, projectId: string, currentSessionId: string): Promise<void> {
+    if (!this.deleteSession) return;
+    const previous = this.repository.previousTopicSessionIds(taskId, projectId)
+      .filter((sessionId) => sessionId !== currentSessionId);
+    await Promise.allSettled(previous.map((sessionId) => this.deleteSession!(sessionId)));
   }
   private title(task: ScheduledTaskRecord, dueAt: number): string {
     const date = new Intl.DateTimeFormat("ru-RU", { timeZone: task.timezone, day: "2-digit", month: "2-digit", year: "numeric" }).format(dueAt);

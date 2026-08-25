@@ -38,6 +38,7 @@ it("does not publish an answer when OMP crashes after acknowledgement", async ()
   runtime = await createE2eRuntime(); runtime.scenario = "crash-after-ack"; await runtime.update("/newchat p Crash");
   await runtime.update("do not publish", { thread: 50 });
   await runtime.waitFor(() => runtime!.sessions.find("-1001:50")?.state === "failed");
-  expect(runtime.api.calls.some((call) => call.method === "sendMessage" && call.payload.text === "E2E answer")).toBe(false);
+  expect(runtime.api.calls.some((call) => call.method === "sendMessage" &&
+    String(call.payload.text).startsWith("E2E answer"))).toBe(false);
   expect(runtime.children.size).toBe(0);
 });

@@ -18,6 +18,14 @@ function harness() {
     lifecycle: { resume: jest.fn(() => Promise.resolve("resumed")) },
     diagnostics: { status: jest.fn(() => Promise.resolve({ text: "topic status" })),
       usage: jest.fn(() => Promise.resolve({ text: "topic usage" })) },
+    agentSettings: { overview: jest.fn(() => Promise.resolve({ text: "agent settings" })),
+      providers: jest.fn(() => Promise.resolve({ text: "providers" })),
+      provider: jest.fn(() => Promise.resolve({ text: "models" })),
+      selectModel: jest.fn(() => Promise.resolve({ text: "selected model" })),
+      thinking: jest.fn(() => ({ text: "thinking" })),
+      selectThinking: jest.fn(() => Promise.resolve({ text: "selected thinking" })),
+      roleMenu: jest.fn(() => ({ text: "roles" })),
+      selectRole: jest.fn(() => Promise.resolve({ text: "selected role" })) },
     share: { execute: jest.fn(() => Promise.resolve()) }, hotReload: {},
   };
   new MenuRouter(services as never).register(bot as never);
@@ -34,10 +42,17 @@ it("opens the button menu and navigates without slash commands", async () => {
   expect(JSON.stringify(replies[1]![1])).toContain("menu:projects");
   expect(JSON.stringify(replies[1]![1])).toContain("menu:tasks");
 
-  const edits: string[] = [];
-  await exact.get("menu:projects")!({ editMessageText: (text: string) => { edits.push(text); return Promise.resolve(); },
-    answerCallbackQuery: jest.fn(() => Promise.resolve(undefined)) } as never);
-  expect(edits[0]).toContain("Проекты");
+  const order: string[] = [];
+  let finishEdit!: () => void;
+  const editFinished = new Promise<void>((resolve) => { finishEdit = resolve; });
+  const navigation = exact.get("menu:projects")!({
+    editMessageText: (text: string) => { order.push(text); return editFinished; },
+    answerCallbackQuery: jest.fn(() => { order.push("ack"); return Promise.resolve(undefined); }),
+  } as never);
+  await Promise.resolve();
+  expect(order).toEqual(["ack", expect.stringContaining("Проекты")]);
+  finishEdit();
+  await navigation;
 });
 
 it("runs reply-keyboard actions only for a registered topic", async () => {
@@ -97,4 +112,21 @@ it("acknowledges menu actions before awaiting their work", async () => {
   finish("resumed");
   await pending;
   expect(reply).toHaveBeenCalled();
+});
+
+it("changes agent settings through acknowledged topic callbacks", async () => {
+  const { exact, patterns, services } = harness();
+  const editMessageText = jest.fn(() => Promise.resolve(undefined));
+  const answerCallbackQuery = jest.fn(() => Promise.resolve(undefined));
+  await exact.get("settings:open")!({ chat: { id: -100 },
+    callbackQuery: { message: { message_thread_id: 45 } }, editMessageText, answerCallbackQuery } as never);
+  expect(answerCallbackQuery).toHaveBeenCalledTimes(1);
+  expect(services.agentSettings.overview).toHaveBeenCalledWith(-100n, 45);
+  expect(editMessageText).toHaveBeenCalledWith("agent settings", expect.any(Object));
+
+  const choose = patterns.find(([pattern]) => pattern.test("settings:model:1:2"))![1];
+  await choose({ chat: { id: -100 }, callbackQuery: { message: { message_thread_id: 45 } },
+    match: ["settings:model:1:2", "1", "2"], editMessageText, answerCallbackQuery } as never);
+  expect(services.agentSettings.selectModel).toHaveBeenCalledWith(-100n, 45, 1, 2);
+  expect(answerCallbackQuery).toHaveBeenCalledTimes(2);
 });

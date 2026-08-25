@@ -29,7 +29,7 @@ it("scopes Stop capabilities to the active turn and rejects stale callbacks", as
   await runtime.callback("queue:stop:2", 50);
   await runtime.waitForAsync(async () => (await log()).includes('"event":"aborted"'));
   expect(runtime.api.calls.filter((call) => call.method === "answerCallbackQuery").at(-1)?.payload.text)
-    .toBe("Текущая задача остановлена.");
+    .toBe("Останавливаю задачу…");
   await runtime.release(); await runtime.waitFor(() => runtime!.sessions.find("-1001:50")?.state === "idle");
 });
 

@@ -67,7 +67,7 @@ it("smokes menu creation through the real task service into a scheduled topic pr
   await invoke("tasks:kind:daily"); await input("09:00"); await invoke("tasks:catchup:on"); await input("UTC");
   await input("{task}"); await invoke("tasks:prompts:common"); await input("Generate report"); await invoke("tasks:save");
   const task = service.list()[0]!; await invoke(`tasks:run:${task.id}`);
-  expect(createChat).toHaveBeenCalledWith("p", "Smoke", expect.any(Function));
+  expect(createChat).toHaveBeenCalledWith("p", "Smoke", expect.any(Function), "scheduled");
   expect(acceptScheduled).toHaveBeenCalledWith("session-p", expect.stringContaining("Generate report"), expect.any(String));
 });
 

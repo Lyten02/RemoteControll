@@ -49,7 +49,8 @@ export function registerHandlers(bot: Bot, config: AppConfig, sessions: SessionC
         services.inboundFiles.load(envelope, project.canonicalPath, sessionId)));
       const result = await sessions.accept(sessionId, prepared,
         { cwd: project.canonicalPath, thinking: row.thinking, maxTimeMs: row.maxTime, queueId,
-          ...(row.model ? { model: row.model } : {}),
+          ...(row.agentRole ? { agentRole: row.agentRole } : {}),
+          ...(row.provider ? { provider: row.provider } : {}), ...(row.model ? { model: row.model } : {}),
           ...(config.ompProfile ? { profile: config.ompProfile } : {}),
           ...(row.sessionFile ? { resumeFile: row.sessionFile } : {}) });
       if (result === "queued") {

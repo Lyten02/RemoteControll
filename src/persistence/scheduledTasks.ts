@@ -86,4 +86,10 @@ export class ScheduledTaskRepository {
       topic_session_id=excluded.topic_session_id,error=excluded.error,finished_at=excluded.finished_at`)
       .run(taskId, projectId, dueAt, status, topicSessionId, error, Date.now());
   }
+  previousTopicSessionIds(taskId: string, projectId: string): string[] {
+    return (this.db.prepare(`SELECT topic_session_id AS topicSessionId FROM scheduled_task_runs
+      WHERE task_id=? AND project_id=? AND status IN ('completed','failed') AND topic_session_id IS NOT NULL
+      ORDER BY finished_at DESC`).all(taskId, projectId) as Array<{ topicSessionId: string }>)
+      .map(({ topicSessionId }) => topicSessionId);
+  }
 }

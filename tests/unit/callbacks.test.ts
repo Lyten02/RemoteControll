@@ -20,15 +20,19 @@ it("refreshes the processing indicator selected by its turn id", async () => {
   const bot = { callbackQuery: (trigger: string | RegExp, handler: (context: never) => Promise<void>) => {
     if (trigger instanceof RegExp) patterns.push([trigger, handler]);
   } };
-  const refresh = jest.fn(() => Promise.resolve(true));
+  let finishRefresh!: (value: boolean) => void;
+  const refresh = jest.fn(() => new Promise<boolean>((resolve) => { finishRefresh = resolve; }));
   const indicators = new Map([["-100:45:77", { refresh }]]);
   registerCallbacks(bot as never, {} as never, {} as never, new Map(), indicators as never);
   const answerCallbackQuery = jest.fn(() => Promise.resolve());
   const handler = patterns.find(([pattern]) => pattern.test("status:refresh:77"))![1];
-  await handler({ chat: { id: -100 }, callbackQuery: { message: { message_thread_id: 45 } },
+  const pending = handler({ chat: { id: -100 }, callbackQuery: { message: { message_thread_id: 45 } },
     match: ["status:refresh:77", "77"], answerCallbackQuery } as never);
+  await Promise.resolve();
   expect(refresh).toHaveBeenCalledTimes(1);
-  expect(answerCallbackQuery).toHaveBeenCalledWith({ text: "Статус обновлён." });
+  expect(answerCallbackQuery).toHaveBeenCalledWith({ text: "Обновляю статус…" });
+  finishRefresh(true);
+  await pending;
 });
 
 it("stops the active turn and deletes a queued user/agent message pair", async () => {
@@ -52,4 +56,24 @@ it("stops the active turn and deletes a queued user/agent message pair", async (
   await remove(context as never);
   expect(sessions.removeQueued).toHaveBeenCalledWith("-100:45", "77");
   expect(deleted).toEqual([77, 78]); expect(noticeDeleted).toBe(1); expect(queued.size).toBe(0);
+});
+
+it("requires explicit confirmation before deleting the current topic", async () => {
+  const exact = new Map<string, (context: never) => Promise<void>>();
+  const bot = { callbackQuery: (trigger: string | RegExp, handler: (context: never) => Promise<void>) => {
+    if (typeof trigger === "string") exact.set(trigger, handler);
+  } };
+  const stop = jest.fn(() => Promise.resolve());
+  registerCallbacks(bot as never, {} as never, {} as never, new Map(), new Map(),
+    { stop } as never);
+  const replies: Array<{ text: string; options: unknown }> = [];
+  const base = { chat: { id: -100 }, callbackQuery: { message: { message_thread_id: 45 } },
+    answerCallbackQuery: jest.fn(() => Promise.resolve()), deleteMessage: jest.fn(() => Promise.resolve()),
+    reply: (text: string, options: unknown) => { replies.push({ text, options }); return Promise.resolve(); } };
+  await exact.get("topic:delete:request")!(base as never);
+  expect(stop).not.toHaveBeenCalled();
+  expect(replies[0]?.text).toContain("нельзя отменить");
+  expect(JSON.stringify(replies[0]?.options)).toContain("topic:delete:confirm");
+  await exact.get("topic:delete:confirm")!(base as never);
+  expect(stop).toHaveBeenCalledWith(-100n, 45);
 });

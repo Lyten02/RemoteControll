@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
-import { hasSessionIdentity, type OmpSessionPort, type OmpStartOptions, type OmpState } from "../omp/port.js";
+import { hasSessionIdentity, type OmpAvailableModel, type OmpSessionPort, type OmpStartOptions,
+  type OmpState } from "../omp/port.js";
 import type { PromptContent } from "../omp/rpcTypes.js";
 import type { SessionRepository, TopicSessionRecord } from "../persistence/sessions.js";
 import type { InboundEnvelope } from "../telegram/inboundEnvelope.js";
@@ -11,6 +12,7 @@ import { shutdownSessions, stopSession } from "./sessionShutdown.js";
 import { runSessionTurn, type ActiveSession } from "./sessionTurn.js";
 import type { SessionMirrorService } from "./sessionMirrorService.js";
 import { resetActiveSession } from "./sessionReset.js";
+import { availableModels, setSessionModel, setSessionThinking } from "./sessionConfiguration.js";
 export interface SessionActivationOptions extends OmpStartOptions { resumeFile?: string; replaceSaved?: boolean; queueId?: string }
 export class SessionController extends EventEmitter {
   private readonly active = new Map<string, ActiveSession>(); private readonly lifecycles = new SessionLifecycles<OmpState>();
@@ -77,10 +79,10 @@ export class SessionController extends EventEmitter {
   isActive(sessionId: string): boolean { return this.active.has(sessionId); }
   async activeInfo(sessionId: string): Promise<{ cwd: string; sessionFile: string; title: string; ompSessionId: string } | undefined> { await this.lifecycles.get(sessionId)?.startup?.catch(() => undefined); const s = this.active.get(sessionId); return s?.record.sessionFile && s.record.sessionId ? { cwd: s.cwd, sessionFile: s.record.sessionFile, title: s.record.title, ompSessionId: s.record.sessionId } : undefined; }
   async state(sessionId: string): Promise<unknown> { const s = this.active.get(sessionId); if (!s) throw new Error("Агентская сессия не запущена"); return s.port.getState(); }
-  acceptCollab(sessionId: string, text: string, guest: string): Promise<"sent" | "queued"> {
-    if (this.closing) return Promise.reject(new Error("Session controller is shutting down"));
-    const s = this.active.get(sessionId); return s ? this.enqueue(s, [`[OMP Collab · ${guest}]\n${text}`]) : Promise.reject(new Error("Агентская сессия не запущена"));
-  }
+  availableModels(sessionId: string): Promise<OmpAvailableModel[]> { return availableModels(this.active, sessionId); }
+  setModel(sessionId: string, provider: string, modelId: string): Promise<OmpState> { return setSessionModel(this.active, this.sessions, sessionId, provider, modelId); }
+  setThinking(sessionId: string, thinking: string): Promise<OmpState> { return setSessionThinking(this.active, this.sessions, sessionId, thinking); }
+  acceptCollab(sessionId: string, text: string, guest: string): Promise<"sent" | "queued"> { if (this.closing) return Promise.reject(new Error("Session controller is shutting down")); const s = this.active.get(sessionId); return s ? this.enqueue(s, [`[OMP Collab · ${guest}]\n${text}`]) : Promise.reject(new Error("Агентская сессия не запущена")); }
   acceptScheduled(sessionId: string, prompt: string, turnId = ""): Promise<"sent" | "queued"> { if (this.closing) return Promise.reject(new Error("Session controller is shutting down")); const session = this.active.get(sessionId); return session ? this.enqueue(session, [prompt], turnId) : Promise.reject(new Error("Агентская сессия не запущена")); }
   async abortCollab(sessionId: string): Promise<void> { return this.abort(sessionId); }
   async abort(sessionId: string): Promise<void> {

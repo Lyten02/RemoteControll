@@ -4,24 +4,25 @@ import type { LifecycleCommands } from "./lifecycleCommands.js";
 import type { DiagnosticCommands } from "./diagnosticCommands.js";
 import type { ShareCommand } from "./shareCommand.js";
 import type { HotReloadService } from "../application/hotReload.js";
+import type { AgentSettings } from "./agentSettings.js";
+import { AgentSettingsRouter } from "./agentSettingsRouter.js";
 import { card, errorCard, replyOptions, type UiCard } from "./ui.js";
-import { confirmationMenu, daemonMenu, diagnosticsMenu, exportMenu, mainMenu, projectsMenu,
-  sessionMenu } from "./menuCards.js";
+import { confirmationMenu, daemonMenu, diagnosticsMenu, exportMenu, mainMenu, projectsMenu, sessionMenu } from "./menuCards.js";
 import { generalReplyKeyboard, MENU_BUTTON, topicButtonAction, topicReplyKeyboard } from "./replyKeyboards.js";
 import type { ExportFormat } from "../application/sessionExport.js";
 type InputAction = "create" | "open" | "clone";
 interface PendingInput { action: InputAction }
 export interface MenuServices {
   commands: CommandService; lifecycle: LifecycleCommands; diagnostics: DiagnosticCommands;
-  share: ShareCommand; hotReload: HotReloadService;
+  share: ShareCommand; hotReload: HotReloadService; agentSettings: AgentSettings;
 }
 const inputKey = (context: Context): string => `${context.chat?.id}:${context.message?.message_thread_id ?? 0}:${context.from?.id}`;
-const threadId = (context: Context): number | undefined =>
-  context.callbackQuery?.message?.message_thread_id ?? context.message?.message_thread_id;
+const threadId = (context: Context): number | undefined => context.callbackQuery?.message?.message_thread_id ?? context.message?.message_thread_id;
 export class MenuRouter {
   private readonly pending = new Map<string, PendingInput>();
   constructor(private readonly services: MenuServices) {}
   register(bot: Bot): void {
+    new AgentSettingsRouter(this.services.agentSettings).register(bot);
     bot.command("menu", (context) => this.openMenu(context));
     bot.callbackQuery("menu:main", (context) => this.render(context, mainMenu()));
     bot.callbackQuery("menu:projects", (context) => this.render(context, projectsMenu()));
@@ -35,14 +36,14 @@ export class MenuRouter {
     bot.on("message:text", (context, next) => this.consumeInput(context, next));
   }
   private async render(context: Context, item: UiCard): Promise<void> {
+    await context.answerCallbackQuery();
     await context.editMessageText(item.text, replyOptions(item)).catch((error: unknown) => {
       if (!(error instanceof Error) || !error.message.includes("message is not modified")) throw error;
     });
-    await context.answerCallbackQuery();
   }
   private async open(context: Context, item: UiCard): Promise<void> {
-    await this.reply(context, item);
     await context.answerCallbackQuery();
+    await this.reply(context, item);
   }
   private async openMenu(context: Context): Promise<void> {
     const keyboard = threadId(context) ? topicReplyKeyboard() : generalReplyKeyboard();
@@ -126,7 +127,6 @@ export class MenuRouter {
     if (action.startsWith("export:")) { await this.export(context, action.slice(7) as ExportFormat); return true; }
     return false;
   }
-
   private async runDiagnosticAction(context: Context, action: string): Promise<boolean> {
     const diagnostics = this.services.diagnostics; const chatId = BigInt(context.chat!.id);
     if (action === "status") { await this.reply(context, await diagnostics.status(chatId)); return true; }
@@ -138,7 +138,6 @@ export class MenuRouter {
       await this.reply(context, await diagnostics.doctor(chat.type, chat.type === "supergroup" && Boolean(chat.is_forum))); return true; }
     return false;
   }
-
   private async export(context: Context, format: ExportFormat): Promise<void> {
     const topic = threadId(context);
     const result = await this.services.diagnostics.export(BigInt(context.chat!.id), topic, format);
