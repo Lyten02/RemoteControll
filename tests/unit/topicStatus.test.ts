@@ -35,6 +35,7 @@ it("maps agent turn lifecycle events to running, completed, and failed topic ico
   controller.emit("turnStarted", { sessionId: "session" });
   controller.emit("response", { sessionId: "session" });
   controller.emit("responseError", { sessionId: "session" });
+  controller.emit("response", { sessionId: "session", error: new Error("quota") });
   await new Promise((resolve) => setImmediate(resolve));
-  expect(status.mock.calls).toEqual([[42, "running"], [42, "completed"], [42, "failed"]]);
+  expect(status.mock.calls).toEqual([[42, "running"], [42, "completed"], [42, "failed"], [42, "failed"]]);
 });

@@ -5,7 +5,7 @@ export const SESSION_MIRROR_VERSION = 1;
 export interface MirrorSource {
   logicalSessionId: string;
   chatId: string;
-  threadId: number;
+  threadId: number | null;
   projectId: string;
   canonicalCwd: string;
   title: string;

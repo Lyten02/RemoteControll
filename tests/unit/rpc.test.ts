@@ -1,6 +1,7 @@
 import { PassThrough } from "node:stream";
 import { JsonLineReader } from "../../src/omp/framing.js";
 import { RpcClient } from "../../src/omp/rpcClient.js";
+import { readyFrame, RPC_HARD_MAX_FRAME_BYTES, RPC_HARD_MAX_REASSEMBLED_FRAME_BYTES } from "../../src/omp/rpcTypes.js";
 import { ompArguments, OmpSupervisor } from "../../src/omp/supervisor.js";
 
 function rpcChunkLines(frame: object, chunkSize: number): string {
@@ -113,4 +114,56 @@ it("rejects process creation errors without an uncaught child-process error", as
     cwd: missingCwd, thinking: "medium", maxTimeMs: 1_000,
   })).rejects.toMatchObject({ code: "ENOENT" });
   await new Promise((resolve) => setImmediate(resolve));
+});
+
+it("rejects spawn when cwd is a file instead of a directory", async () => {
+  const supervisor = new OmpSupervisor();
+  await expect(supervisor.spawn(process.execPath, {
+    cwd: process.execPath, thinking: "medium", maxTimeMs: 1_000,
+  })).rejects.toMatchObject({ code: "ENOTDIR" });
+});
+
+it("enforces validateCwd before spawning OMP", async () => {
+  const validateCwd = jest.fn().mockRejectedValue(new Error("CWD outside allowed roots"));
+  const supervisor = new OmpSupervisor(validateCwd);
+  await expect(supervisor.spawn(process.execPath, {
+    cwd: process.cwd(), thinking: "medium", maxTimeMs: 1_000,
+  })).rejects.toThrow("CWD outside allowed roots");
+  expect(validateCwd).toHaveBeenCalledWith(process.cwd());
+});
+
+it("enforces local ceiling and rejects excessive or inconsistent peer transport limits", () => {
+  const stream = new PassThrough();
+  const reader = new JsonLineReader(stream, 512 * 1_024, 16 * 1_024 * 1_024);
+  expect(reader.getLimits()).toEqual({ maxFrameBytes: 512 * 1_024, maxReassembledFrameBytes: 16 * 1_024 * 1_024 });
+
+  // Peer cannot elevate limits beyond local configured/hard limits
+  reader.configureLimits(2 * 1_024 * 1_024, 32 * 1_024 * 1_024);
+  expect(reader.getLimits()).toEqual({ maxFrameBytes: 512 * 1_024, maxReassembledFrameBytes: 16 * 1_024 * 1_024 });
+
+  // Peer can lower limits
+  reader.configureLimits(64 * 1_024, 2 * 1_024 * 1_024);
+  expect(reader.getLimits()).toEqual({ maxFrameBytes: 64 * 1_024, maxReassembledFrameBytes: 2 * 1_024 * 1_024 });
+
+  // Invalid limits are rejected
+  expect(() => reader.configureLimits(0, 100)).toThrow("Invalid RPC transport limits");
+  expect(() => reader.configureLimits(100, 50)).toThrow("Invalid RPC transport limits");
+  expect(() => reader.configureLimits(-1, 100)).toThrow("Invalid RPC transport limits");
+});
+
+it("validates readyFrame schema against excessive and inconsistent limits", () => {
+  const valid = { type: "ready", protocolVersion: 2, supportedProtocolVersions: [2], maxFrameBytes: 1024, maxReassembledFrameBytes: 2048 };
+  expect(readyFrame.safeParse(valid).success).toBe(true);
+
+  const excessiveFrame = { ...valid, maxFrameBytes: RPC_HARD_MAX_FRAME_BYTES + 1 };
+  expect(readyFrame.safeParse(excessiveFrame).success).toBe(false);
+
+  const excessiveReassembled = { ...valid, maxReassembledFrameBytes: RPC_HARD_MAX_REASSEMBLED_FRAME_BYTES + 1 };
+  expect(readyFrame.safeParse(excessiveReassembled).success).toBe(false);
+
+  const inconsistent = { ...valid, maxFrameBytes: 2048, maxReassembledFrameBytes: 1024 };
+  expect(readyFrame.safeParse(inconsistent).success).toBe(false);
+
+  const zero = { ...valid, maxFrameBytes: 0 };
+  expect(readyFrame.safeParse(zero).success).toBe(false);
 });

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { InlineKeyboard } from "grammy";
 import type { SessionController } from "../application/sessionController.js";
 import type { AgentRole, OmpAvailableModel } from "../omp/port.js";
@@ -24,22 +25,23 @@ function grouped(models: OmpAvailableModel[]): Array<[string, OmpAvailableModel[
     [provider, items.sort((left, right) => left.modelId.localeCompare(right.modelId))]);
 }
 
+interface ModelChoice { scope: string; expiresAt: number; provider: string; models: OmpAvailableModel[]; }
+
 export class AgentSettings {
+  private readonly choices = new Map<number, ModelChoice>();
+
   constructor(private readonly sessions: SessionRepository, private readonly controller: SessionController) {}
 
   async overview(chatId: bigint, threadId?: number): Promise<UiCard> {
     const row = this.current(chatId, threadId);
-    let state: unknown;
-    try { state = await this.controller.state(row.id); } catch { state = undefined; }
+    const state = await this.controller.state(row.id).catch(() => undefined);
     const provider = stateText(state, "provider") ?? row.provider ?? "OMP по умолчанию";
     const model = stateText(state, "model") ?? stateText(state, "modelId") ?? row.model ?? "OMP по умолчанию";
     const thinking = stateText(state, "thinkingLevel") ?? stateText(state, "thinking") ?? row.thinking;
     const role = roles.find((item) => item.id === (row.agentRole ?? "default"))?.label ?? "Своя модель";
     return card("Настройки агента", [
-      `Провайдер: ${code(provider)}`,
-      `Модель: ${code(model)}`,
-      `Размышление: ${code(thinking)}`,
-      `Режим: <b>${role}</b>`,
+      `Провайдер: ${code(provider)}`, `Модель: ${code(model)}`,
+      `Размышление: ${code(thinking)}`, `Режим: <b>${role}</b>`,
       "Модель и размышление применяются сразу. Режим OMP применяется при следующем новом контексте.",
     ], new InlineKeyboard().text("Провайдер и модель", "settings:providers").row()
       .text("Размышление", "settings:thinking").text("Режим агента", "settings:roles").row()
@@ -47,44 +49,55 @@ export class AgentSettings {
   }
 
   async providers(chatId: bigint, threadId?: number): Promise<UiCard> {
+    const scope = this.scope(this.current(chatId, threadId));
     const groups = grouped(await this.models(chatId, threadId));
+    const now = Date.now();
+    for (const [id, choice] of this.choices) {
+      if (choice.expiresAt <= now || choice.scope === scope) this.choices.delete(id);
+    }
     const keyboard = new InlineKeyboard();
-    groups.forEach(([provider], index) => keyboard.text(provider, `settings:provider:${index}`).row());
+    for (const [provider, models] of groups) {
+      let id: number;
+      do { id = randomBytes(6).readUIntBE(0, 6); } while (this.choices.has(id));
+      this.choices.set(id, { scope, provider, models: models.map((model) => ({ ...model })), expiresAt: now + 15 * 60_000 });
+      keyboard.text(provider, `settings:provider:${id}`).row();
+    }
     keyboard.text("Назад", "settings:open");
     return card("Провайдер модели", [groups.length ? "Доступны только провайдеры, авторизованные в этой OMP-сессии." : "OMP не вернул доступных моделей."], keyboard);
   }
 
   async provider(chatId: bigint, threadId: number | undefined, providerIndex: number): Promise<UiCard> {
-    const groups = grouped(await this.models(chatId, threadId));
-    const group = groups[providerIndex];
-    if (!group) throw new Error("Список моделей изменился. Откройте выбор заново.");
-    const [provider, models] = group; const keyboard = new InlineKeyboard();
-    models.forEach((model, index) => keyboard.text(model.name ?? model.modelId,
-      `settings:model:${providerIndex}:${index}`).row());
+    const choice = await this.choice(chatId, threadId, providerIndex);
+    if (!choice) return this.staleChoice(chatId, threadId);
+    const keyboard = new InlineKeyboard();
+    choice.models.forEach((m, i) => keyboard.text(m.name ?? m.modelId, `settings:model:${providerIndex}:${i}`).row());
     keyboard.text("К провайдерам", "settings:providers");
-    return card(`Модели · ${provider}`, ["Выберите модель для текущей темы."], keyboard);
+    return card(`Модели · ${choice.provider}`, ["Выберите модель для текущей темы."], keyboard);
   }
 
   async selectModel(chatId: bigint, threadId: number | undefined, providerIndex: number, modelIndex: number): Promise<UiCard> {
-    const row = this.current(chatId, threadId); const groups = grouped(await this.models(chatId, threadId));
-    const selected = groups[providerIndex]?.[1][modelIndex];
-    if (!selected) throw new Error("Список моделей изменился. Откройте выбор заново.");
-    await this.controller.setModel(row.id, selected.provider, selected.modelId);
+    const choice = await this.choice(chatId, threadId, providerIndex);
+    let selected = choice?.models[modelIndex];
+    if (!selected) {
+      if (providerIndex > 100_000) return this.staleChoice(chatId, threadId);
+      selected = grouped(await this.models(chatId, threadId))[providerIndex]?.[1][modelIndex];
+      if (!selected) return this.staleChoice(chatId, threadId);
+    }
+    this.choices.delete(providerIndex);
+    await this.controller.setModel(this.current(chatId, threadId).id, selected.provider, selected.modelId);
     return this.overview(chatId, threadId);
   }
 
   thinking(): UiCard {
     const keyboard = new InlineKeyboard();
-    thinkingLevels.forEach((level, index) => {
-      keyboard.text(level, `settings:thinking:${level}`); if (index % 2 === 1) keyboard.row();
-    });
+    thinkingLevels.forEach((level, i) => { keyboard.text(level, `settings:thinking:${level}`); if (i % 2 === 1) keyboard.row(); });
     keyboard.row().text("Назад", "settings:open");
     return card("Уровень размышления", ["Выберите thinking level OMP. Доступность зависит от модели."], keyboard);
   }
 
   async selectThinking(chatId: bigint, threadId: number | undefined, level: string): Promise<UiCard> {
     if (!(thinkingLevels as readonly string[]).includes(level)) throw new Error("Неизвестный уровень размышления");
-    const row = this.current(chatId, threadId); await this.controller.setThinking(row.id, level);
+    await this.controller.setThinking(this.current(chatId, threadId).id, level);
     return this.overview(chatId, threadId);
   }
 
@@ -97,8 +110,30 @@ export class AgentSettings {
 
   async selectRole(chatId: bigint, threadId: number | undefined, role: string): Promise<UiCard> {
     if (!roles.some((item) => item.id === role)) throw new Error("Неизвестный режим агента");
-    const row = this.current(chatId, threadId); this.sessions.updateAgentRole(row.id, role as Exclude<AgentRole, "custom">);
+    this.sessions.updateAgentRole(this.current(chatId, threadId).id, role as Exclude<AgentRole, "custom">);
     return this.overview(chatId, threadId);
+  }
+
+  private scope(row: TopicSessionRecord): string {
+    return JSON.stringify([row.chatId, row.threadId, row.id, row.createdAt, row.sessionId]);
+  }
+
+  private async choice(chatId: bigint, threadId: number | undefined, id: number): Promise<ModelChoice | undefined> {
+    const choice = this.choices.get(id);
+    if (!choice || choice.expiresAt <= Date.now()) { this.choices.delete(id); return undefined; }
+    if (choice.scope !== this.scope(this.current(chatId, threadId))) return undefined;
+    const models = grouped(await this.models(chatId, threadId)).find(([p]) => p === choice.provider)?.[1];
+    if (!models || models.length !== choice.models.length ||
+        models.some((m, i) => m.modelId !== choice.models[i]?.modelId)) {
+      this.choices.delete(id);
+      return undefined;
+    }
+    return choice;
+  }
+
+  private async staleChoice(chatId: bigint, threadId?: number): Promise<UiCard> {
+    const result = await this.providers(chatId, threadId);
+    return { ...result, text: `Выбор модели устарел. Выберите провайдера и модель заново.\n\n${result.text}` };
   }
 
   private current(chatId: bigint, threadId?: number): TopicSessionRecord {
@@ -108,6 +143,6 @@ export class AgentSettings {
     return row;
   }
   private async models(chatId: bigint, threadId?: number): Promise<OmpAvailableModel[]> {
-    const row = this.current(chatId, threadId); return this.controller.availableModels(row.id);
+    return this.controller.availableModels(this.current(chatId, threadId).id);
   }
 }

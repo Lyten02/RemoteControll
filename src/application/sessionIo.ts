@@ -12,7 +12,7 @@ export function configureSessionPort(port: OmpSessionPort, record: TopicSessionR
     if (!event || typeof event !== "object" || !("type" in event)) return;
     emit("agentEvent", { sessionId: record.id, event });
     if (event.type !== "agent_end" || !("isTerminal" in event) || event.isTerminal !== false) return;
-    const text = latestAssistantText(event); if (text) emit("response", { sessionId: record.id, text });
+    const text = latestAssistantText(event); if (text) emit("intermediateOutput", { sessionId: record.id, text, kind: "intermediate" });
   });
 }
 

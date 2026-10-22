@@ -79,12 +79,18 @@ it("collects project paths from ordinary replies and runs topic actions", async 
   const { patterns, services, textHandler } = harness();
   const input = patterns.find(([pattern]) => pattern.test("menu:input:create"))![1];
   const prompt = { chat: { id: -100 }, from: { id: 7 }, callbackQuery: { message: { message_thread_id: 45 } },
-    match: ["menu:input:create", "create"], answerCallbackQuery: jest.fn(() => Promise.resolve(undefined)), reply: jest.fn(() => Promise.resolve(undefined)) };
+    match: ["menu:input:create", "create"], answerCallbackQuery: jest.fn(() => Promise.resolve(undefined)),
+    reply: jest.fn(() => Promise.resolve({ message_id: 555 })) };
   await input(prompt as never);
-  expect(prompt.reply).toHaveBeenCalledWith("Отправьте путь новой папки.", expect.objectContaining({ message_thread_id: 45 }));
+  expect(prompt.reply).toHaveBeenCalledWith(expect.stringContaining("Отправьте путь новой папки"), expect.objectContaining({ message_thread_id: 45 }));
 
   const reply = jest.fn(() => Promise.resolve(undefined)); const next = jest.fn(() => Promise.resolve(undefined));
-  await textHandler()({ chat: { id: -100 }, from: { id: 7 }, message: { message_thread_id: 45, text: "E:/Agents/New" }, reply } as never, next);
+  await textHandler()({
+    chat: { id: -100 },
+    from: { id: 7 },
+    message: { message_thread_id: 45, text: "E:/Agents/New", reply_to_message: { message_id: 555 } },
+    reply,
+  } as never, next);
   expect(services.commands.create).toHaveBeenCalledWith("E:/Agents/New");
   expect(reply).toHaveBeenCalledWith("created:E:/Agents/New", expect.any(Object)); expect(next).not.toHaveBeenCalled();
 
@@ -95,7 +101,6 @@ it("collects project paths from ordinary replies and runs topic actions", async 
   expect(services.lifecycle.resume).toHaveBeenCalledWith(-100n, 45);
   expect(actionReply.mock.calls[0]![0]).toContain("resumed");
 });
-
 it("acknowledges menu actions before awaiting their work", async () => {
   const { patterns, services } = harness();
   let finish!: (value: string) => void;
@@ -129,4 +134,36 @@ it("changes agent settings through acknowledged topic callbacks", async () => {
     match: ["settings:model:1:2", "1", "2"], editMessageText, answerCallbackQuery } as never);
   expect(services.agentSettings.selectModel).toHaveBeenCalledWith(-100n, 45, 1, 2);
   expect(answerCallbackQuery).toHaveBeenCalledTimes(2);
+});
+
+it("cancels pending input when the user opens the menu or navigates", async () => {
+  const { exact, patterns, services, textHandler } = harness();
+  const input = patterns.find(([pattern]) => pattern.test("menu:input:create"))![1];
+  await input({
+    chat: { id: -100 },
+    from: { id: 7 },
+    callbackQuery: { message: { message_thread_id: 45 } },
+    match: ["menu:input:create", "create"],
+    answerCallbackQuery: jest.fn(() => Promise.resolve(undefined)),
+    reply: jest.fn(() => Promise.resolve({ message_id: 777 })),
+  } as never);
+
+  await exact.get("menu:main")!({
+    chat: { id: -100 },
+    from: { id: 7 },
+    callbackQuery: { message: { message_thread_id: 45 } },
+    answerCallbackQuery: jest.fn(() => Promise.resolve(undefined)),
+    editMessageText: jest.fn(() => Promise.resolve(undefined)),
+  } as never);
+
+  const next = jest.fn(() => Promise.resolve(undefined));
+  await textHandler()({
+    chat: { id: -100 },
+    from: { id: 7 },
+    message: { message_thread_id: 45, text: "E:/Agents/Ignored", reply_to_message: { message_id: 777 } },
+    reply: jest.fn(() => Promise.resolve(undefined)),
+  } as never, next);
+
+  expect(services.commands.create).not.toHaveBeenCalled();
+  expect(next).toHaveBeenCalledTimes(1);
 });

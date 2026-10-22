@@ -32,3 +32,11 @@ it("keeps stats under Telegram message size", () => {
 it("renders empty projects with an actionable keyboard", () => {
   const item = projectsCard([]); expect(item.text).toContain("/open"); expect(item.keyboard).toBeDefined();
 });
+it("uses General-specific callbacks in the project selector", () => {
+  const project = { id: "project-id", displayName: "Project", canonicalPath: "C:/Project",
+    origin: "existing" as const, createdAt: 1, updatedAt: 1, archivedAt: null };
+  const normal = JSON.stringify(projectsCard([project]).keyboard);
+  const general = JSON.stringify(projectsCard([project], { selectGeneral: true }).keyboard);
+  expect(normal).toContain("project:project-id");
+  expect(general).toContain("general:project:project-id");
+});

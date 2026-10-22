@@ -16,7 +16,8 @@ it("migrates deterministically and stores projects", () => {
   projects.create({ id: "p", displayName: "Project", canonicalPath: "/project", origin: "existing",
     createdAt: 1, updatedAt: 1, archivedAt: null });
   expect(projects.find("p")?.displayName).toBe("Project");
-  expect((db.prepare("SELECT version FROM schema_version").get() as { version: number }).version).toBe(11);
+  expect(projects.findByCanonicalPath("/project")?.id).toBe("p");
+  expect((db.prepare("SELECT version FROM schema_version").get() as { version: number }).version).toBe(12);
 });
 
 it("archives legacy non-OMP sessions when migrating to the OMP-only schema", () => {

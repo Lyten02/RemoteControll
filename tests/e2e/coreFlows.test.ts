@@ -14,6 +14,38 @@ it("rejects unauthorized and foreign-chat commands before project, topic, or ses
   expect(runtime.sessions.listProject("p")).toHaveLength(0);
 });
 
+it("uses a persistent General project without synthetic Telegram threads", async () => {
+  runtime = await createE2eRuntime();
+  await runtime.update("hello from General");
+  await runtime.waitFor(() => runtime!.api.calls.some((call) => call.method === "sendMessage" &&
+    String(call.payload.text).includes("Проекты")));
+  expect(runtime.sessions.listGeneralChat("-1001")).toHaveLength(0);
+
+  await runtime.callback("general:project:p");
+  const general = runtime.sessions.byGeneral("-1001", "p");
+  expect(general).toMatchObject({ id: "-1001:general:p", threadId: null, channelKind: "general" });
+
+  await runtime.update("general prompt");
+  await runtime.waitFor(() => runtime!.api.calls.some((call) => call.method === "sendMessage" &&
+    String(call.payload.text).startsWith("E2E answer") && call.payload.message_thread_id === undefined));
+  const answersBeforeAttachment = runtime.api.calls.filter((call) => call.method === "sendMessage" &&
+    String(call.payload.text).startsWith("E2E answer")).length;
+  await runtime.attachment("photo", "safe");
+  await runtime.waitFor(() => runtime!.api.calls.filter((call) => call.method === "sendMessage" &&
+    String(call.payload.text).startsWith("E2E answer") && call.payload.message_thread_id === undefined).length
+    > answersBeforeAttachment);
+  const topicCallsBeforeReset = runtime.api.calls.filter((call) =>
+    call.method === "createForumTopic" || call.method === "deleteForumTopic").length;
+  const previousSessionId = runtime.sessions.byGeneral("-1001", "p")?.sessionId;
+  await runtime.update("Новый контекст");
+  await runtime.waitFor(() => runtime!.sessions.byGeneral("-1001", "p")?.sessionId !== previousSessionId);
+  expect(runtime.api.calls.filter((call) =>
+    call.method === "createForumTopic" || call.method === "deleteForumTopic")).toHaveLength(topicCallsBeforeReset);
+  expect(runtime.api.calls.some((call) => call.method === "sendMessage" &&
+    String(call.payload.text).includes("История Общего чата сохранена") &&
+    call.payload.message_thread_id === undefined)).toBe(true);
+}, 15_000);
+
 it("creates a topic and completes the real OMP RPC turn before forwarding and mirroring", async () => {
   runtime = await createE2eRuntime();
   await runtime.update("/newchat p Main");
@@ -49,7 +81,9 @@ it("creates a topic and completes the real OMP RPC turn before forwarding and mi
   expect(messages.map((message) => message.role)).toEqual(["user", "assistant"]);
   const log = await readFile(join(runtime.root, "omp-1.log"), "utf8");
   expect(log.indexOf('"event":"ack"')).toBeLessThan(log.indexOf('"event":"terminal"'));
-});
+  await runtime.waitFor(() => runtime!.api.calls.some((call) => call.method === "deleteMessage"));
+  expect(runtime.api.calls.filter((call) => call.method === "deleteMessage")).toHaveLength(1);
+}, 15_000);
 
 it("changes the active topic model and thinking through the Telegram settings panel", async () => {
   runtime = await createE2eRuntime();

@@ -12,7 +12,7 @@ emit({ type: "ready", protocolVersion: 1, supportedProtocolVersions: supported,
   maxFrameBytes: ["small-frame", "oversized"].includes(scenario) ? 128 : 1048576, maxReassembledFrameBytes: 67108864 });
 let sessionFile = process.env.FAKE_OMP_SESSION_FILE ?? resolve("session.jsonl");
 const resumeIndex = process.argv.indexOf("--resume"); if (resumeIndex >= 0) sessionFile = resolve(process.argv[resumeIndex + 1]);
-const sessionId = process.env.FAKE_OMP_SESSION_ID ?? `omp-${process.pid}`;
+let sessionId = process.env.FAKE_OMP_SESSION_ID ?? `omp-${process.pid}`;
 let answer = "E2E answer"; let waitingHostTool; let completedTurns = 0;
 let provider = "openai"; let model = "gpt-default"; let thinkingLevel = "medium";
 const response = (request, data = null, success = true, error) => emit({ type: "response", id: request.id, success, data, ...(error ? { error } : {}) });
@@ -64,6 +64,12 @@ for await (const line of lines) {
     thinkingLevel = request.level; response(request, { thinkingLevel }); continue;
   }
   if (request.type === "switch_session") { sessionFile = resolve(request.sessionPath); response(request, { sessionId, sessionFile }); continue; }
+  if (request.type === "new_session") {
+    sessionId = `${process.env.FAKE_OMP_SESSION_ID ?? `omp-${process.pid}`}-reset-${Date.now()}`;
+    sessionFile = resolve(`session-reset-${Date.now()}.jsonl`);
+    response(request, { sessionId, sessionFile });
+    continue;
+  }
   if (request.type === "get_messages_page") {
     response(request, { messages: [{ message: { role: "assistant", content: [{ type: "text", text: answer }] } }] }); continue;
   }

@@ -65,7 +65,8 @@ it("backfills idle, resumable, and archived OMP rows on startup", async () => {
 
 it("archives only after the last terminal turn has reached the mirror", async () => {
   runtime = await createE2eRuntime(); await runtime.update("/newchat p Archive"); await runtime.update("last turn", { thread: 50 });
-  await runtime.waitFor(() => runtime!.sessions.find("-1001:50")?.state === "idle"); await runtime.update("/archive", { thread: 50 });
+  await runtime.waitFor(() => runtime!.api.calls.some((call) => call.method === "sendMessage" &&
+    String(call.payload.text).startsWith("E2E answer"))); await runtime.update("/archive", { thread: 50 });
   expect(await metadata("-1001:50")).toMatchObject({ lifecycleState: "archived" });
   const messages = await readFile(join(runtime.mirrorRoot, safeMirrorDirectory("-1001:50"), "messages.jsonl"), "utf8");
   expect(messages).toContain("E2E answer");

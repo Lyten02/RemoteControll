@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { SessionController } from "../../src/application/sessionController.js";
+import { submitScheduled } from "../../src/application/sessionScheduled.js";
 import { ompArguments } from "../../src/omp/supervisor.js";
 
 const row = { id: "session", chatId: "-1", threadId: 2, projectId: "p", sessionId: null, sessionFile: null,
@@ -317,4 +318,27 @@ it("waits for an in-flight start and closes the resulting port", async () => {
   await stopping;
   expect(closed).toBe(true);
   expect(controller.isActive("session")).toBe(false);
+});
+
+it("rejects a scheduled submission whose terminal response carries a provider error", async () => {
+  const events = new EventEmitter();
+  await expect(submitScheduled(events, "session", "turn", () => {
+    events.emit("response", { sessionId: "session", turnId: "turn", error: new Error("quota") });
+    return Promise.resolve("sent");
+  })).rejects.toThrow("quota");
+  expect(events.listenerCount("response")).toBe(0);
+});
+
+it("waits for the exact terminal event when a scheduled turn enters the runtime queue", async () => {
+  const events = new EventEmitter(); let settled = false;
+  const pending = submitScheduled(events, "session", "queued-turn", () => Promise.resolve("queued"))
+    .then((result) => { settled = true; return result; });
+  await new Promise((resolve) => setImmediate(resolve)); expect(settled).toBe(false);
+  events.emit("response", { sessionId: "other", turnId: "queued-turn" });
+  expect(settled).toBe(false);
+  events.emit("response", { sessionId: "session", turnId: "queued-turn" });
+  await expect(pending).resolves.toBe("queued");
+  expect(events.listenerCount("response")).toBe(0);
+  expect(events.listenerCount("responseError")).toBe(0);
+  expect(events.listenerCount("sessionClosed")).toBe(0);
 });

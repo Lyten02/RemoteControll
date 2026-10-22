@@ -8,11 +8,17 @@ import { loadConfig } from "./config/load.js";
 import { openDatabase } from "./persistence/database.js";
 import { SessionRepository } from "./persistence/sessions.js";
 import { ProjectRepository } from "./persistence/projects.js";
+import { GeneralChatRepository } from "./persistence/generalChats.js";
+import { TaskInboxRepository } from "./persistence/taskInbox.js";
 import { ScheduledTaskRepository } from "./persistence/scheduledTasks.js";
 import { CapabilityRepository } from "./persistence/capabilities.js";
 import { AuditRepository } from "./persistence/audit.js";
 import { RpcOmpAdapter } from "./omp/rpcAdapter.js";
 import { SessionController } from "./application/sessionController.js";
+import { GeneralChatService } from "./application/generalChat.js";
+import { createSessionForkRuntime } from "./application/sessionForkRuntime.js";
+import { TaskExecutionCoordinator } from "./application/taskExecutionCoordinator.js";
+import { createTaskForkHandler } from "./application/taskForkHandler.js";
 import { ProjectService } from "./application/projectService.js";
 import { expireCapabilities, reconcileSessions } from "./application/recovery.js";
 import { notifyInterruptedSessions, recoverPendingSessions } from "./application/sessionRecovery.js";
@@ -27,9 +33,10 @@ import { CollabService } from "./application/collabService.js";
 import { ShareCommand } from "./telegram/shareCommand.js";
 import { pollingOptions } from "./telegram/pollingOptions.js";
 import { DaemonAlreadyRunningError, DaemonLock } from "./application/daemonLock.js";
-import { HOT_RELOAD_EXIT_CODE, HotReloadService } from "./application/hotReload.js";
+import { HotReloadService } from "./application/hotReload.js";
 import { SessionMirror } from "./persistence/sessionMirror.js";
 import { SessionMirrorService } from "./application/sessionMirrorService.js";
+import { resolveAllowedExistingDirectory } from "./security/pathPolicy.js";
 import { TelegramFileGateway } from "./telegram/fileGateway.js";
 import { InboundFileLoader } from "./telegram/inboundFileLoader.js";
 import type { AppConfig } from "./config/schema.js";
@@ -39,6 +46,7 @@ import { ProcessingIndicator } from "./telegram/processingIndicator.js";
 import { AgentSettings } from "./telegram/agentSettings.js";
 import { registerTopicStatusForwarder } from "./telegram/topicStatusForwarder.js";
 import { createTopicFactory } from "./telegram/topicFactory.js";
+import { runDaemon } from "./application/daemonLifecycle.js";
 
 const logger = pino({ redact: ["telegramBotToken", "token", "*.token", "*.body", "*.image", "*.account"] });
 function createMirror(config: AppConfig, sessions: SessionRepository, projects: ProjectRepository): SessionMirrorService {
@@ -58,66 +66,67 @@ function taskRuntime(repository: ScheduledTaskRepository, projects: ProjectRepos
   });
   return { tasks, scheduler };
 }
+async function initialize(config: AppConfig, daemonInstanceId: string) {
+  const db = openDatabase(join(config.dataDir, "control.db")); const sessionRows = new SessionRepository(db);
+  const projects = new ProjectRepository(db); const scheduledRepository = new ScheduledTaskRepository(db);
+  const generalRepository = new GeneralChatRepository(db); const inbox = new TaskInboxRepository(db);
+  const admin = new CapabilityRepository(db, "admin_requests"); const audit = new AuditRepository(db);
+  await reconcileSessions(sessionRows, daemonInstanceId); expireCapabilities([admin]);
+  const mirror = createMirror(config, sessionRows, projects); await mirror.backfill();
+  const bot = new Bot(config.telegramBotToken);
+  bot.api.config.use(autoRetry({ maxRetryAttempts: 10, maxDelaySeconds: 300 }));
+  const attachments = new OutboundAttachmentSender(bot.api, config.maxOutboundBytes);
+  const inboundFiles = new InboundFileLoader(bot.api,
+    new TelegramFileGateway(config.telegramBotToken, config.maxInboundBytes), config.workspaceRoots);
+  const sessions = new SessionController(sessionRows,
+    () => new RpcOmpAdapter(config.ompExecutable, undefined, config.rpcInactivityTimeoutMs,
+      (cwd) => resolveAllowedExistingDirectory(cwd, config.workspaceRoots)),
+    config.maxActiveSessions, config.maxQueuedPromptsPerTopic,
+    (record, cwd, input) => attachments.send(input, cwd, record.chatId, record.threadId),
+    daemonInstanceId, undefined, 5_000, mirror);
+  const collab = new CollabService(sessions); const projectService = new ProjectService(projects, config.workspaceRoots);
+  const topics = createTopicFactory(bot, config.telegramChatId);
+  const commands = new CommandService(config, projects, projectService, sessionRows, sessions, topics);
+  const general = new GeneralChatService(config, generalRepository, projects, sessionRows, sessions);
+  const { service: forks, snapshotRoot } = await createSessionForkRuntime(config, sessionRows, projects, sessions, topics);
+  const executor = new TaskExecutionCoordinator(config, inbox, projects, sessionRows, sessions,
+    (error) => logger.error({ error }, "Task Inbox dispatch failed"));
+  const lifecycle = new LifecycleCommands(config, projects, sessionRows, sessions, topics, mirror);
+  const { tasks: scheduledTasks, scheduler } =
+    taskRuntime(scheduledRepository, projects, commands, sessions, bot, config, lifecycle);
+  registerTopicStatusForwarder(sessions, sessionRows, topics, (error, sessionId, status) =>
+    logger.warn({ error, sessionId, status }, "Forum topic icon update failed"));
+  const diagnostics = new DiagnosticCommands(config, projects, sessionRows), share = new ShareCommand(collab);
+  let reload = (): void => { throw new Error("Daemon ещё не готов к перезапуску"); };
+  const hotReload = new HotReloadService(process.cwd(), () => reload());
+  registerHandlers(bot, config, sessions, { commands, lifecycle, diagnostics, share,
+    agentSettings: new AgentSettings(sessionRows, sessions), hotReload, inboundFiles, scheduledTasks,
+    general, turnSessions: new Map(), taskInbox: { tasks: inbox, projects, sessionRows, sessions, commands,
+      general, executor, forkTask: createTaskForkHandler(forks, snapshotRoot, sessionRows) } });
+  registerResponseForwarder(sessions, sessionRows, bot.api,
+    (error) => logger.error({ error }, "Telegram response forwarding failed"));
+  bot.catch((error) => logger.error({ error: error.error, updateId: error.ctx.update.update_id }, "Telegram update failed"));
+  await bot.init(); const me = bot.botInfo; const chat = await bot.api.getChat(config.telegramChatId.toString());
+  await bot.api.setMyCommands(commandMenu);
+  if (chat.type !== "supergroup" || !chat.is_forum) throw new Error("Configured Telegram chat is not a forum supergroup");
+  audit.record("daemon_start", null, { botId: me.id, chatType: chat.type }); inbox.recoverInterrupted(Date.now());
+  await notifyInterruptedSessions(sessionRows, bot.api);
+  await recoverPendingSessions(config, projects, sessionRows, sessions, bot.api);
+  const runner = run(bot, pollingOptions(config.maxConcurrentUpdates));
+  logger.info({ username: me.username, concurrency: config.maxConcurrentUpdates }, "Telegram control started");
+  return { db, sessions, collab, scheduler, runner, setReload: (handler: () => void) => { reload = handler; },
+    startBackground: () => { scheduler.start(); void executor.dispatch().catch((error) =>
+      logger.error({ error }, "Recovered Task Inbox dispatch failed")); } };
+}
+
 
 
 async function main(): Promise<void> {
   const config = await loadConfig(); const daemonInstanceId = randomUUID();
   const lock = await DaemonLock.acquire(config.dataDir);
   try {
-  const db = openDatabase(join(config.dataDir, "control.db")); const sessionsRepository = new SessionRepository(db);
-  const projectsRepository = new ProjectRepository(db); const scheduledRepository = new ScheduledTaskRepository(db);
-  const admin = new CapabilityRepository(db, "admin_requests"); const audit = new AuditRepository(db);
-  await reconcileSessions(sessionsRepository, daemonInstanceId); expireCapabilities([admin]);
-  const mirror = createMirror(config, sessionsRepository, projectsRepository); await mirror.backfill();
-  const bot = new Bot(config.telegramBotToken); bot.api.config.use(autoRetry({ maxRetryAttempts: 10, maxDelaySeconds: 300 }));
-  const attachments = new OutboundAttachmentSender(bot.api, config.maxOutboundBytes);
-  const inboundFiles = new InboundFileLoader(bot.api, new TelegramFileGateway(config.telegramBotToken, config.maxInboundBytes), config.workspaceRoots);
-  const createAgent = () => new RpcOmpAdapter(config.ompExecutable, undefined, config.rpcInactivityTimeoutMs);
-  const sessions = new SessionController(sessionsRepository, createAgent,
-    config.maxActiveSessions, config.maxQueuedPromptsPerTopic,
-    (record, cwd, input) => attachments.send(input, cwd, record.chatId, record.threadId),
-    daemonInstanceId, undefined, 5_000, mirror);
-  const collab = new CollabService(sessions);
-  const projectService = new ProjectService(projectsRepository, config.workspaceRoots);
-  const topics = createTopicFactory(bot, config.telegramChatId);
-  const commands = new CommandService(config, projectsRepository, projectService, sessionsRepository, sessions, topics);
-  const lifecycle = new LifecycleCommands(config, projectsRepository, sessionsRepository, sessions, topics, mirror);
-  const { tasks: scheduledTasks, scheduler } = taskRuntime(scheduledRepository, projectsRepository, commands, sessions, bot, config, lifecycle);
-  registerTopicStatusForwarder(sessions, sessionsRepository, topics, (error, sessionId, status) => logger.warn({ error, sessionId, status }, "Forum topic icon update failed"));
-  const diagnostics = new DiagnosticCommands(config, projectsRepository, sessionsRepository), share = new ShareCommand(collab);
-  let requestHotReload = (): void => { throw new Error("Daemon ещё не готов к перезапуску"); };
-  const hotReload = new HotReloadService(process.cwd(), () => requestHotReload());
-  registerHandlers(bot, config, sessions, { commands, lifecycle, diagnostics, share, agentSettings: new AgentSettings(sessionsRepository, sessions), hotReload, inboundFiles, scheduledTasks });
-  registerResponseForwarder(sessions, sessionsRepository, bot.api,
-    (error) => logger.error({ error }, "Telegram response forwarding failed"));
-  bot.catch((error) => logger.error({ error: error.error, updateId: error.ctx.update.update_id }, "Telegram update failed")); await bot.init();
-  const me = bot.botInfo; const chat = await bot.api.getChat(config.telegramChatId.toString());
-  await bot.api.setMyCommands(commandMenu);
-  if (chat.type !== "supergroup" || !chat.is_forum) throw new Error("Configured Telegram chat is not a forum supergroup");
-  audit.record("daemon_start", null, { botId: me.id, chatType: chat.type }); await notifyInterruptedSessions(sessionsRepository, bot.api);
-  await recoverPendingSessions(config, projectsRepository, sessionsRepository, sessions, bot.api);
-  scheduler.start();
-  const runner = run(bot, pollingOptions(config.maxConcurrentUpdates));
-  logger.info({ username: me.username, concurrency: config.maxConcurrentUpdates }, "Telegram control started");
-  let shutdownPromise: Promise<void> | undefined;
-  const shutdown = (signal: string, fatal?: unknown): Promise<void> => {
-    if (shutdownPromise) return shutdownPromise;
-    logger.info({ signal, fatal }, "Stopping daemon");
-    shutdownPromise = (async () => {
-      await runner.stop().catch(() => undefined); await scheduler.stop().catch(() => undefined);
-      await collab.close().catch(() => undefined);
-      let shutdownError: unknown;
-      try { await sessions.shutdown(); } catch (error) { shutdownError = error; logger.error({ error }, "Agent shutdown failed"); }
-      finally { db.close(); }
-      if (fatal || shutdownError) process.exitCode = 1;
-    })();
-    return shutdownPromise;
-  };
-  requestHotReload = () => { process.exitCode = HOT_RELOAD_EXIT_CODE; void shutdown("hot_reload"); };
-  process.once("SIGINT", () => void shutdown("SIGINT")); process.once("SIGTERM", () => void shutdown("SIGTERM"));
-  process.once("uncaughtException", (error) => void shutdown("uncaughtException", error));
-  process.once("unhandledRejection", (error) => void shutdown("unhandledRejection", error));
-  await runner.task(); await shutdown("runner_complete");
+    const runtime = await initialize(config, daemonInstanceId);
+    await runDaemon(runtime, logger);
   } finally { await lock.release(); }
 }
 

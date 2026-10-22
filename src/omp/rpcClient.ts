@@ -7,9 +7,11 @@ interface Pending { resolve(value: unknown): void; reject(error: Error): void }
 export class RpcClient extends EventEmitter {
   private readonly pending = new Map<string, Pending>();
   private sequence = 0;
+  private transportFailure: Error | undefined;
   constructor(private readonly input: Writable, private readonly timeoutMs = 15_000) { super(); }
 
   command(command: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    if (this.transportFailure) return Promise.reject(this.transportFailure);
     const id = String(++this.sequence);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -23,10 +25,10 @@ export class RpcClient extends EventEmitter {
     });
   }
   send(frame: Record<string, unknown>): void {
+    if (this.transportFailure) return;
     this.input.write(`${JSON.stringify(frame)}\n`, (error) => {
       if (!error) return;
       this.fail(error);
-      this.emit("transportError", error);
     });
   }
 
@@ -40,7 +42,10 @@ export class RpcClient extends EventEmitter {
   }
 
   fail(error: Error): void {
+    if (this.transportFailure) return;
+    this.transportFailure = error;
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
+    this.emit("transportError", error);
   }
 }

@@ -8,6 +8,7 @@ import type { CommandService } from "../telegram/commandService.js";
 import { buildScheduledPrompt } from "./promptEnvelope.js";
 import { nextScheduledAt, validateTimezone } from "./scheduleTime.js";
 
+import { submitScheduled } from "./sessionScheduled.js";
 export interface ScheduledTaskInput {
   name: string; schedule: ScheduleSpec; timezone: string; titleTemplate: string; catchUp: boolean;
   targets: Array<{ projectId: string; prompt: string }>;
@@ -67,14 +68,17 @@ export class ScheduledTaskService {
     try {
       const title = this.title(claim.task, claim.dueAt);
       const created = await this.commands.createChat(target.projectId, title, async (row) => {
-        sessionId = row.id; progress = this.createProgress?.(row.threadId);
+        sessionId = row.id;
+        if (row.threadId === null) throw new Error("Scheduled task created a General session");
+        progress = this.createProgress?.(row.threadId);
         if (!progress) return;
         progress.turn(turnId); onEvent = (payload) => progress?.progress(this.progressEvent(payload, sessionId!));
         this.sessions.on("agentEvent", onEvent); await progress.start().catch(() => undefined);
       }, "scheduled");
-      sessionId = created.row.id;
-      await this.deletePreviousTopics(claim.task.id, target.projectId, created.row.id);
-      await this.sessions.acceptScheduled(sessionId, buildScheduledPrompt(target.prompt, claim.task.name), turnId);
+      const targetSessionId = created.row.id; sessionId = targetSessionId;
+      await this.deletePreviousTopics(claim.task.id, target.projectId, targetSessionId);
+      await submitScheduled(this.sessions, targetSessionId, turnId,
+        () => this.sessions.acceptScheduled(targetSessionId, buildScheduledPrompt(target.prompt, claim.task.name), turnId));
       await progress?.finish("Задача по времени выполнена.", this.deleteKeyboard()).catch(() => undefined);
       this.repository.recordResult(claim.task.id, target.projectId, claim.dueAt, "completed", sessionId, null);
     } catch (error) {

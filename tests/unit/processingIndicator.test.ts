@@ -79,3 +79,41 @@ it("supports API-only scheduled topics without a Telegram update context", async
   expect(JSON.stringify(sent[0]?.options)).not.toContain("status:refresh");
   await indicator.finish(); expect(deleted).toEqual([20]);
 });
+
+it("throttles rapid progress events to prevent Telegram 429 flood", async () => {
+  jest.useFakeTimers();
+  jest.setSystemTime(0);
+  try {
+    const edits: string[] = [];
+    const context = {
+      chat: { id: -1 },
+      reply: () => Promise.resolve({ message_id: 30 }),
+      api: {
+        sendChatAction: () => Promise.resolve(true),
+        deleteMessage: () => Promise.resolve(true),
+        editMessageText: (_chat: number, _id: number, text: string) => {
+          edits.push(text);
+          return Promise.resolve(true);
+        },
+      },
+    };
+    const indicator = new ProcessingIndicator(context as never, 45, 5_000);
+    await indicator.start();
+    // Advance past initial minInterval so first progress triggers immediately
+    await jest.advanceTimersByTimeAsync(2_000);
+    // Rapid fire 10 progress events in same millisecond
+    for (let i = 0; i < 10; i += 1) {
+      indicator.progress({ type: "tool_execution_start", toolName: `tool_${i}` });
+    }
+    // Only 1 edit executed immediately
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toContain("Сейчас: Выполняю: tool_0");
+    // Advance by minInterval (1500ms) to allow scheduled trailing edit to flush
+    await jest.advanceTimersByTimeAsync(1_500);
+    expect(edits).toHaveLength(2);
+    expect(edits[1]).toContain("Сейчас: Выполняю: tool_9");
+    await indicator.finish();
+  } finally {
+    jest.useRealTimers();
+  }
+});

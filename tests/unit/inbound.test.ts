@@ -40,11 +40,12 @@ it("dispatches one Telegram media album as one agent prompt", async () => {
   const accepted: InboundEnvelope[][] = [];
   const accept = jest.fn((_sessionId: string, envelopes: InboundEnvelope[]) => { accepted.push(envelopes); return Promise.resolve("sent"); });
   const commands = {
-    current: jest.fn().mockReturnValue({ projectId: "project", thinking: "medium", maxTime: 3_600_000, model: null, sessionFile: null }),
-    project: jest.fn().mockReturnValue({ canonicalPath: "C:/Project" }),
+    current: jest.fn().mockReturnValue({ id: "-100:3", projectId: "project", thinking: "medium", maxTime: 3_600_000, model: null, sessionFile: null }),
+    project: jest.fn().mockReturnValue({ canonicalPath: process.cwd() }),
   };
   registerHandlers(bot as never, {
-    ownerUserId: 42n, telegramChatId: -100n,
+    ownerUserId: 42n, telegramChatId: -100n, workspaceRoots: [process.cwd()],
+    statusEditIntervalMs: 5_000,
   } as never, { accept, on: jest.fn(), off: jest.fn() } as never,
   { commands, lifecycle: {}, diagnostics: {}, inboundFiles: { load: (envelope: unknown) => Promise.resolve(envelope) } } as never);
   const api = {
@@ -65,8 +66,10 @@ it("dispatches one Telegram media album as one agent prompt", async () => {
   expect(messageHandler).toBeDefined();
   await messageHandler!(context(2) as never);
   await messageHandler!(context(1) as never);
-  await jest.advanceTimersByTimeAsync(800);
+  await jest.advanceTimersByTimeAsync(1_000);
+  jest.useRealTimers();
+  for (let attempt = 0; attempt < 50 && accept.mock.calls.length === 0; attempt += 1)
+    await new Promise((resolve) => setTimeout(resolve, 5));
   expect(accept).toHaveBeenCalledTimes(1);
   expect(accepted[0]?.map((item) => item.messageId)).toEqual([1, 2]);
-  jest.useRealTimers();
 });

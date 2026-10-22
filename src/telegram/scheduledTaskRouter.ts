@@ -39,7 +39,7 @@ export class ScheduledTaskRouter {
   }
   private async begin(context: Context, id?: string): Promise<void> {
     const details = id ? this.tasks.details(id) : undefined; if (id && !details) return this.alert(context, "Задача не найдена");
-    const draft = newDraft(details); this.drafts.set(key(context), draft); await context.answerCallbackQuery();
+    const draft = newDraft(details); this.drafts.set(key(context), draft); await context.answerCallbackQuery().catch(() => undefined);
     await this.request(context, draft, "name", details ? `Отправьте новое название или точку, чтобы оставить «${details.task.name}».` : "Отправьте название задачи.");
   }
   private async toggleProject(context: Context, projectId: string): Promise<void> {
@@ -51,11 +51,11 @@ export class ScheduledTaskRouter {
     await this.render(context, scheduleKindCard(Boolean(draft.schedule?.localTime)));
   }
   private async chooseKind(context: Context, kind: ScheduleKind): Promise<void> {
-    const draft = this.requireDraft(context); draft.schedule = { kind, localTime: "" }; await context.answerCallbackQuery();
+    const draft = this.requireDraft(context); draft.schedule = { kind, localTime: "" }; await context.answerCallbackQuery().catch(() => undefined);
     await this.request(context, draft, "schedule", schedulePrompt(kind));
   }
   private async chooseCatchUp(context: Context, catchUp: boolean): Promise<void> {
-    const draft = this.requireDraft(context); draft.catchUp = catchUp; await context.answerCallbackQuery();
+    const draft = this.requireDraft(context); draft.catchUp = catchUp; await context.answerCallbackQuery().catch(() => undefined);
     await this.request(context, draft, "timezone", "Введите часовой пояс IANA или точку для Europe/Moscow. Пример: Europe/Moscow");
   }
   private async keepSchedule(context: Context): Promise<void> {
@@ -63,7 +63,7 @@ export class ScheduledTaskRouter {
     await this.render(context, catchUpCard());
   }
   private async choosePrompts(context: Context, mode: "common" | "separate"): Promise<void> {
-    const draft = this.requireDraft(context); draft.promptMode = mode; draft.promptProjectIds = [...draft.selected]; await context.answerCallbackQuery();
+    const draft = this.requireDraft(context); draft.promptMode = mode; draft.promptProjectIds = [...draft.selected]; await context.answerCallbackQuery().catch(() => undefined);
     if (mode === "common") await this.request(context, draft, "commonPrompt", "Отправьте промпт для всех выбранных проектов.");
     else await this.requestSeparatePrompt(context, draft);
   }
@@ -96,11 +96,11 @@ export class ScheduledTaskRouter {
     await this.render(context, duplicateTaskConfirmation(this.summary(draft)));
   }
   private async editDuplicate(context: Context): Promise<void> {
-    const draft = this.requireDraft(context); await context.answerCallbackQuery();
+    const draft = this.requireDraft(context); await context.answerCallbackQuery().catch(() => undefined);
     await this.request(context, draft, "name", `Отправьте название копии или точку, чтобы оставить «${draft.name}».`);
   }
   private async toggle(context: Context, id: string): Promise<void> { try { this.tasks.toggle(id); await this.showTask(context, id); } catch (error) { await this.alert(context, String(error)); } }
-  private async runNow(context: Context, id: string): Promise<void> { try { await context.answerCallbackQuery({ text: "Запускаю задачу…" }); await this.tasks.runNow(id); await this.reply(context, card("Задача запущена", ["Для каждого выбранного проекта создан новый чат."])); } catch (error) { await this.reply(context, errorCard(error instanceof Error ? error.message : String(error))); } }
+  private async runNow(context: Context, id: string): Promise<void> { try { await context.answerCallbackQuery({ text: "Запускаю задачу…" }).catch(() => undefined); await this.tasks.runNow(id); await this.reply(context, card("Задача запущена", ["Для каждого выбранного проекта создан новый чат."])); } catch (error) { await this.reply(context, errorCard(error instanceof Error ? error.message : String(error))); } }
   private async confirmDelete(context: Context, id: string): Promise<void> { const details = this.tasks.details(id); if (!details) return this.alert(context, "Задача не найдена"); await this.render(context, deleteTaskConfirmation(details.task)); }
   private async remove(context: Context, id: string): Promise<void> { try { this.tasks.remove(id); await this.render(context, tasksMenu(this.tasks.list())); } catch (error) { await this.alert(context, String(error)); } }
   private summary(draft: ScheduledTaskDraft): string[] { const input = completeDraft(draft); return [`Название: <b>${escapeHtml(input.name)}</b>`, `Расписание: ${escapeHtml(describeSchedule(input.schedule))}`, `Проверка пропуска: <b>${input.catchUp ? "включена" : "выключена"}</b>`, `Часовой пояс: <code>${escapeHtml(input.timezone)}</code>`, `Проектов: ${input.targets.length}`, `Шаблон: <code>${escapeHtml(input.titleTemplate)}</code>`]; }
@@ -108,7 +108,7 @@ export class ScheduledTaskRouter {
   private async requestSeparatePrompt(context: Context, draft: ScheduledTaskDraft): Promise<void> { const id = draft.promptProjectIds[0]!; const name = this.tasks.availableProjects().find((item) => item.id === id)?.displayName ?? id; await this.request(context, draft, "separatePrompt", `Отправьте промпт для проекта «${name}».`); }
   private async request(context: Context, draft: ScheduledTaskDraft, step: ScheduledTaskDraft["step"], text: string): Promise<void> { draft.step = step; const topic = context.message?.message_thread_id ?? context.callbackQuery?.message?.message_thread_id; await context.reply(text, { reply_markup: { force_reply: true, selective: true }, ...(topic ? { message_thread_id: topic } : {}) }); }
   private requireDraft(context: Context): ScheduledTaskDraft { const draft = this.drafts.get(key(context)); if (!draft) throw new Error("Черновик устарел. Начните создание заново."); return draft; }
-  private async render(context: Context, item: UiCard): Promise<void> { await context.answerCallbackQuery(); await context.editMessageText(item.text, replyOptions(item)).catch((error: unknown) => { if (!(error instanceof Error) || !error.message.includes("message is not modified")) throw error; }); }
+  private async render(context: Context, item: UiCard): Promise<void> { await context.answerCallbackQuery().catch(() => undefined); await context.editMessageText(item.text, replyOptions(item)).catch((error: unknown) => { if (!(error instanceof Error) || !error.message.includes("message is not modified")) throw error; }); }
   private async reply(context: Context, item: UiCard): Promise<void> { await context.reply(item.text, replyOptions(item)); }
-  private async alert(context: Context, message: string): Promise<void> { await context.answerCallbackQuery({ text: message.slice(0, 190), show_alert: true }); }
+  private async alert(context: Context, message: string): Promise<void> { await context.answerCallbackQuery({ text: message.slice(0, 190), show_alert: true }).catch(() => undefined); }
 }

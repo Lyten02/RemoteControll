@@ -29,7 +29,7 @@ it("routes host-tool media only to the bound topic and rejects traversal or over
   runtime = await createE2eRuntime(); const output = join(runtime.project, "output.txt"); await writeFile(output, "safe");
   runtime.scenario = "host-tool"; runtime.hostToolArgs = JSON.stringify({ operation: "send_media", path: output });
   await runtime.update("/newchat p Host"); await runtime.update("send", { thread: 50 });
-  await runtime.waitFor(() => runtime!.sessions.find("-1001:50")?.state === "idle");
+  await runtime.waitFor(() => runtime!.api.calls.some((call) => call.method === "sendDocument"));
   const sent = runtime.api.calls.find((call) => call.method === "sendDocument"); expect(sent?.payload.message_thread_id).toBe(50);
   runtime.hostToolArgs = JSON.stringify({ operation: "send_media", path: join(runtime.root, "outside.png") });
   await runtime.update("/newchat p Outside"); await runtime.update("reject", { thread: 51 });
@@ -46,6 +46,6 @@ it("returns Telegram send failures as secret-free host-tool errors", async () =>
   runtime.api.fail.add("sendDocument"); runtime.scenario = "host-tool";
   runtime.hostToolArgs = JSON.stringify({ operation: "send_media", path: output });
   await runtime.update("/newchat p Failure"); await runtime.update("send", { thread: 50 });
-  await runtime.waitFor(() => runtime!.sessions.find("-1001:50")?.state === "idle");
+  await runtime.waitForAsync(async () => (await log()).includes("Telegram attachment send failed"));
   const content = await log(); expect(content).toContain("Telegram attachment send failed"); expect(content).not.toContain("test-token");
 });

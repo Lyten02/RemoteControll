@@ -24,6 +24,7 @@ function ownership(record: TopicSessionRecord): ProcessOwnership | undefined {
 
 export async function reconcileSessions(sessions: SessionRepository, daemonInstanceId: string,
   processes: RecoveryProcessControl = systemProcesses, graceMs = 5_000): Promise<void> {
+  const errors: unknown[] = [];
   for (const session of sessions.running()) {
     const expected = ownership(session);
     if (!expected) {
@@ -49,10 +50,12 @@ export async function reconcileSessions(sessions: SessionRepository, daemonInsta
       await processes.terminate(actual, graceMs);
       sessions.updateState(session.id, "resumable", null, `Stopped orphan from ${owner} daemon instance`);
     } catch (error) {
-      sessions.updateState(session.id, "failed", null,
+      sessions.updateState(session.id, "failed", expected.pid,
         `Failed to stop owned orphan: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(error);
     }
   }
+  if (errors.length) throw new AggregateError(errors, "Failed to stop owned orphan processes during recovery");
 }
 
 export function expireCapabilities(repositories: CapabilityRepository[]): void {

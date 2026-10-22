@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter, once } from "node:events";
+import { stat } from "node:fs/promises";
 import { extname } from "node:path";
 import { JsonLineReader } from "./framing.js";
 import type { OmpStartOptions } from "./port.js";
@@ -19,15 +20,24 @@ export function ompArguments(options: OmpStartOptions): string[] {
   return args;
 }
 
+export type CwdValidator = (cwd: string) => Promise<string> | string;
+
 export class OmpSupervisor extends EventEmitter {
   child?: ChildProcessWithoutNullStreams;
-  spawn(executable: string, options: OmpStartOptions): Promise<ChildProcessWithoutNullStreams> {
+  constructor(private readonly validateCwd?: CwdValidator) { super(); }
+  async spawn(executable: string, options: OmpStartOptions): Promise<ChildProcessWithoutNullStreams> {
     if (extname(executable).toLowerCase() === ".cmd") throw new Error("Resolve command shim to executable before spawn");
-    const child = spawn(executable, ompArguments(options), {
-      cwd: options.cwd, shell: false, windowsHide: true,
+    const cwd = this.validateCwd ? await this.validateCwd(options.cwd) : options.cwd;
+    const fileStat = await stat(cwd);
+    if (!fileStat.isDirectory()) {
+      const err = new Error(`Target cwd is not a directory: ${cwd}`);
+      (err as NodeJS.ErrnoException).code = "ENOTDIR";
+      throw err;
+    }
+    const child = spawn(executable, ompArguments({ ...options, cwd }), {
+      cwd, shell: false, windowsHide: true,
       detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
     });
-    this.child = child;
     child.once("exit", (code, signal) => this.emit("exit", { code, signal }));
     child.stderr.on("data", (data) => this.emit("stderr", String(data)));
     return new Promise((resolve, reject) => {
@@ -44,7 +54,11 @@ export class OmpSupervisor extends EventEmitter {
     if (!child || child.exitCode !== null || child.pid === undefined) return;
     child.stdin.end();
     const exited = once(child, "exit").then(() => true);
-    if (await Promise.race([exited, new Promise<false>((resolve) => setTimeout(() => resolve(false), graceMs))])) return;
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), graceMs); });
+    const graceful = await Promise.race([exited, expired]);
+    if (timer) clearTimeout(timer);
+    if (graceful) return;
     await forceProcessTree(child.pid);
     if (child.exitCode === null) await exited;
   }

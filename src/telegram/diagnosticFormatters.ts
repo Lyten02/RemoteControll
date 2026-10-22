@@ -52,3 +52,70 @@ export function formatStats(raw: string): UiCard {
     .map(([key, value]) => `<b>${escapeHtml(key)}</b>: ${escapeHtml(String(value).slice(0, 240))}`); return card("Статистика OMP", lines.length ? lines : ["Подробная статистика доступна только в полном отчёте."]); }
   catch { return card("Статистика OMP", ["Не удалось разобрать ответ OMP."]); }
 }
+
+export function formatUpdateCheck(raw: string): UiCard {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return card("Обновления OMP", ["Автоматическая проверка не вернула данных.", "Установка обновлений не выполнялась."]);
+  }
+  if (trimmed.startsWith("{")) {
+    try {
+      const data = object(JSON.parse(trimmed));
+      if (data) {
+        const current = string(data.current ?? data.currentVersion ?? data.version, "");
+        const latest = string(data.latest ?? data.latestVersion, "");
+        const upToDate = data.upToDate === true || (current && latest && current === latest);
+        if (upToDate) {
+          return card("Обновления OMP", [
+            current ? `Текущая версия: <b>${escapeHtml(current)}</b>` : "OMP обновлён.",
+            "Установлена актуальная версия OMP.",
+          ]);
+        }
+        if (latest) {
+          return card("Обновления OMP", [
+            `Доступна новая версия: <b>${escapeHtml(latest)}</b>`,
+            current ? `Текущая версия: <b>${escapeHtml(current)}</b>` : "",
+          ].filter(Boolean));
+        }
+      }
+    } catch { /* Fall back to text parsing. */ }
+  }
+  const version = trimmed.match(/current version:\s*([^\r\n]+)/i)?.[1]?.trim();
+  const isUpToDate = /already up to date|up to date/i.test(trimmed);
+  if (isUpToDate) {
+    return card("Обновления OMP", [
+      version ? `Текущая версия: <b>${escapeHtml(version)}</b>` : "OMP обновлён.",
+      "Установлена актуальная версия OMP.",
+    ]);
+  }
+  const updateAvailable = /update available|new version|available:/i.test(trimmed);
+  if (updateAvailable) {
+    return card("Обновления OMP", [
+      "Доступно обновление OMP:",
+      code(trimmed.slice(0, 1000)),
+    ]);
+  }
+  return card("Обновления OMP", [code(trimmed.slice(0, 1000))]);
+}
+
+export function formatUpdateError(error: unknown): UiCard {
+  const stderr = typeof (error as { stderr?: unknown })?.stderr === "string" ? (error as { stderr: string }).stderr : "";
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const text = `${message}\n${stderr}`.toLowerCase();
+  if (/unknown option|unknown argument|not recognized|help/i.test(text)) {
+    return card("Обновления OMP", [
+      "Команда проверки обновлений не поддерживается установленной версией OMP.",
+      "Установка обновлений не выполнялась.",
+    ]);
+  }
+  if (/enotfound|etimedout|econnrefused|fetch failed|rate[- ]limit|network/i.test(text)) {
+    return card("Обновления OMP", [
+      "Проверка обновлений не удалась из-за ошибки сети или лимита запросов.",
+      "Повторите попытку позже.",
+    ]);
+  }
+  return card("Обновления OMP", [
+    "Автоматическая проверка недоступна.",
+    "Установка обновлений не выполнялась.",
+  ]);
+}

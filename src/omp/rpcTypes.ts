@@ -1,9 +1,15 @@
 import { z } from "zod";
 
+export const RPC_HARD_MAX_FRAME_BYTES = 4 * 1_024 * 1_024;
+export const RPC_HARD_MAX_REASSEMBLED_FRAME_BYTES = 67_108_864;
+
 export const readyFrame = z.object({
   type: z.literal("ready"), protocolVersion: z.number().int(),
   supportedProtocolVersions: z.array(z.number().int()),
-  maxFrameBytes: z.number().int().positive(), maxReassembledFrameBytes: z.number().int().positive(),
+  maxFrameBytes: z.number().int().positive().max(RPC_HARD_MAX_FRAME_BYTES),
+  maxReassembledFrameBytes: z.number().int().positive().max(RPC_HARD_MAX_REASSEMBLED_FRAME_BYTES),
+}).refine((frame) => frame.maxReassembledFrameBytes >= frame.maxFrameBytes, {
+  message: "maxReassembledFrameBytes must be greater than or equal to maxFrameBytes",
 });
 export const responseFrame = z.object({
   type: z.literal("response"), id: z.string(), success: z.boolean(), data: z.unknown().optional(), error: z.unknown().optional(),

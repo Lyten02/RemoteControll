@@ -41,8 +41,16 @@ export class RpcFrameDecoder {
 
   configureLimits(maxFrameBytes: number, maxReassembledFrameBytes: number): void {
     if (this.pending) throw new Error("Cannot change RPC limits during chunk reassembly");
+    if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes <= 0 ||
+      !Number.isSafeInteger(maxReassembledFrameBytes) || maxReassembledFrameBytes < maxFrameBytes) {
+      throw new Error("Invalid RPC transport limits");
+    }
     this.maxFrameBytes = maxFrameBytes;
     this.maxReassembledFrameBytes = maxReassembledFrameBytes;
+  }
+
+  getLimits(): { maxFrameBytes: number; maxReassembledFrameBytes: number } {
+    return { maxFrameBytes: this.maxFrameBytes, maxReassembledFrameBytes: this.maxReassembledFrameBytes };
   }
 
   private acceptChunk(frame: RpcChunkFrame): RpcFrame | undefined {

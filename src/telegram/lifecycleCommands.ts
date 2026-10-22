@@ -1,10 +1,11 @@
 import type { AppConfig } from "../config/schema.js";
 import type { ProjectRepository } from "../persistence/projects.js";
-import type { SessionRepository } from "../persistence/sessions.js";
+import type { SessionRepository, TopicSessionRecord } from "../persistence/sessions.js";
 import type { SessionController } from "../application/sessionController.js";
 import type { TopicFactory } from "./commandService.js";
 import type { OmpStartOptions } from "../omp/port.js";
 import type { SessionMirrorService } from "../application/sessionMirrorService.js";
+import { resolveAllowedExistingDirectory } from "../security/pathPolicy.js";
 
 export class LifecycleCommands {
   private readonly clearing = new Set<string>();
@@ -15,7 +16,8 @@ export class LifecycleCommands {
   async resume(chatId: bigint, threadId?: number): Promise<string> {
     const row = this.current(chatId, threadId); if (!row.sessionFile) throw new Error("Нет сохранённой OMP-сессии");
     const project = this.projects.find(row.projectId); if (!project) throw new Error("Проект не найден");
-    await this.controller.resumeExisting(row, { cwd: project.canonicalPath, resumeFile: row.sessionFile,
+    const cwd = await resolveAllowedExistingDirectory(project.canonicalPath, this.config.workspaceRoots);
+    await this.controller.resumeExisting(row, { cwd, resumeFile: row.sessionFile,
       thinking: row.thinking, maxTimeMs: row.maxTime, ...(row.agentRole ? { agentRole: row.agentRole } : {}),
       ...(row.provider ? { provider: row.provider } : {}), ...(row.model ? { model: row.model } : {}),
       ...(this.config.ompProfile ? { profile: this.config.ompProfile } : {}) });
@@ -29,7 +31,8 @@ export class LifecycleCommands {
         "Новый контекст будет создан при первом запросе.";
     }
     const project = this.projects.find(row.projectId); if (!project) throw new Error("Проект не найден");
-    const state = await this.controller.start(row, { cwd: project.canonicalPath, thinking: row.thinking,
+    const cwd = await resolveAllowedExistingDirectory(project.canonicalPath, this.config.workspaceRoots);
+    const state = await this.controller.start(row, { cwd, thinking: row.thinking,
       maxTimeMs: row.maxTime, ...(row.agentRole ? { agentRole: row.agentRole } : {}),
       ...(row.provider ? { provider: row.provider } : {}), ...(row.model ? { model: row.model } : {}),
       ...(this.config.ompProfile ? { profile: this.config.ompProfile } : {}) });
@@ -42,6 +45,7 @@ export class LifecycleCommands {
     this.clearing.add(old.id);
     try {
       const project = this.projects.find(old.projectId); if (!project) throw new Error("Проект не найден");
+      const cwd = await resolveAllowedExistingDirectory(project.canonicalPath, this.config.workspaceRoots);
       const newThreadId = await this.topics.create(old.title); const now = Date.now();
       const fresh = { ...old, id: `${chatId}:${newThreadId}`, threadId: newThreadId, sessionId: null,
         sessionFile: null, state: "new" as const, childPid: null, createdAt: now, lastActivity: now, lastError: null };
@@ -50,7 +54,7 @@ export class LifecycleCommands {
       try {
         this.sessions.create(fresh); freshCreated = true;
         await this.topics.controls(newThreadId);
-        state = await this.controller.start(fresh, this.startOptions(old, project.canonicalPath));
+        state = await this.controller.start(fresh, this.startOptions(old, cwd));
       } catch (error) {
         await this.controller.stop(fresh.id).catch(() => undefined);
         await this.topics.delete(newThreadId).catch(() => undefined);
@@ -78,7 +82,7 @@ export class LifecycleCommands {
   }
   async stopSession(sessionId: string): Promise<boolean> {
     const row = this.sessions.find(sessionId);
-    if (!row || row.state === "archived") return false;
+    if (!row || row.state === "archived" || row.threadId === null) return false;
     await this.controller.stop(row.id);
     await this.topics.delete(row.threadId);
     this.sessions.updateState(row.id, "archived", null);
@@ -89,8 +93,10 @@ export class LifecycleCommands {
     const rows = this.sessions.listChat(String(chatId)); let deleted = 0; let failed = 0;
     for (const row of rows) {
       try {
+        if (row.threadId === null) continue;
         await this.controller.stop(row.id); await this.topics.delete(row.threadId);
-        this.sessions.updateState(row.id, "archived", null); deleted += 1;
+        this.sessions.updateState(row.id, "archived", null);
+        deleted += 1;
         await this.mirror?.sync(row.id);
       } catch { failed += 1; }
     }
@@ -108,8 +114,10 @@ export class LifecycleCommands {
       ...(row.provider ? { provider: row.provider } : {}), ...(row.model ? { model: row.model } : {}),
       ...(this.config.ompProfile ? { profile: this.config.ompProfile } : {}) };
   }
-  private current(chatId: bigint, threadId?: number) {
+  private current(chatId: bigint, threadId?: number): TopicSessionRecord & { threadId: number } {
     if (!threadId) throw new Error("Команда доступна только внутри темы");
-    const row = this.sessions.byTopic(String(chatId), threadId); if (!row) throw new Error("Тема не привязана к OMP-сессии"); return row;
+    const row = this.sessions.byTopic(String(chatId), threadId);
+    if (!row || row.threadId === null) throw new Error("Тема не привязана к OMP-сессии");
+    return row as TopicSessionRecord & { threadId: number };
   }
 }

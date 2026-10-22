@@ -5,7 +5,7 @@ import type { ProjectRepository } from "../persistence/projects.js";
 import type { SessionRepository } from "../persistence/sessions.js";
 import { SessionExporter, type ExportDocument, type ExportFormat } from "../application/sessionExport.js";
 import { card, code, type UiCard } from "./ui.js";
-import { formatModels, formatStats, formatUsage } from "./diagnosticFormatters.js";
+import { formatModels, formatStats, formatUpdateCheck, formatUpdateError, formatUsage } from "./diagnosticFormatters.js";
 
 const run = promisify(execFile);
 export type DiagnosticCommandRunner = (executable: string, args: string[]) => Promise<string>;
@@ -30,9 +30,12 @@ export class DiagnosticCommands {
   async usage(): Promise<UiCard> { const raw = await this.runCommand(this.config.ompExecutable, ["usage", "--json"]); return formatUsage(raw); }
   async stats(): Promise<UiCard> { const raw = await this.runCommand(this.config.ompExecutable, ["stats", "--json"]); return formatStats(raw); }
   async update(): Promise<UiCard> {
-    const raw = await this.runCommand(this.config.ompExecutable, ["update", "--check", "--json"]).catch(() => "");
-    return raw ? card("Обновления OMP", [code(raw.slice(0, 1000))])
-      : card("Обновления OMP", ["Автоматическая проверка недоступна.", "Установка обновлений не выполнялась."]);
+    try {
+      const raw = await this.runCommand(this.config.ompExecutable, ["update", "--check"]);
+      return formatUpdateCheck(raw);
+    } catch (error) {
+      return formatUpdateError(error);
+    }
   }
   async doctor(chatType: string, forumEnabled: boolean): Promise<UiCard> {
     const probe = await this.runCommand(this.config.ompExecutable, ["--version"])

@@ -18,11 +18,13 @@ export function projectsMenu(): UiCard {
 
 export function sessionMenu(): UiCard {
   return card("Текущая тема", ["Действия применяются к теме, в которой открыто это меню."],
-    new InlineKeyboard().text("Возобновить", "menu:do:resume").text("Новый контекст", "menu:confirm:reset").row()
+    new InlineKeyboard().text("Возобновить", "menu:do:resume").row()
+      .text("Новый контекст, оставить историю", "menu:confirm:reset").row()
       .text("Настройки агента", "settings:open").row()
       .text("Поделиться", "menu:do:share").text("Закрыть доступ", "menu:do:unshare").row()
       .text("Экспорт", "menu:export").text("Архивировать", "menu:confirm:archive").row()
-      .text("Очистить чат", "menu:confirm:clear").text("Удалить тему", "menu:confirm:stop").row()
+      .text("Очистить историю и пересоздать тему", "menu:confirm:clear").row()
+      .text("Удалить тему", "menu:confirm:stop").row()
       .text("Назад", "menu:main"));
 }
 

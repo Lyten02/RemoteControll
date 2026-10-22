@@ -9,6 +9,19 @@ import { assertSecureConfigFile } from "../../src/config/permissions.js";
 const execFileAsync = promisify(execFile);
 const originalEnv = { ...process.env };
 
+const numericEnvironmentFields = {
+  DEFAULT_MAX_TIME: "defaultMaxTime",
+  MAX_ACTIVE_SESSIONS: "maxActiveSessions",
+  MAX_CONCURRENT_UPDATES: "maxConcurrentUpdates",
+  MAX_QUEUED_PROMPTS_PER_TOPIC: "maxQueuedPromptsPerTopic",
+  RPC_INACTIVITY_TIMEOUT_MS: "rpcInactivityTimeoutMs",
+  MAX_INBOUND_BYTES: "maxInboundBytes",
+  MAX_OUTBOUND_BYTES: "maxOutboundBytes",
+  ATTACHMENT_RETENTION_DAYS: "attachmentRetentionDays",
+  STATUS_EDIT_INTERVAL_MS: "statusEditIntervalMs",
+  ALBUM_COLLECT_WINDOW_MS: "albumCollectWindowMs",
+} as const;
+
 async function setSecurePermissions(path: string): Promise<void> {
   if (process.platform !== "win32") {
     await chmod(path, 0o600);
@@ -48,6 +61,39 @@ afterAll(() => {
 it("loads the Telegram token only from the environment", async () => {
   process.env.DATA_DIR = await mkdtemp(join(tmpdir(), "omp-config-missing-"));
   await expect(loadConfig()).resolves.toMatchObject({ telegramBotToken: "environment-token" });
+});
+
+it("loads integer limits from environment variables as numbers", async () => {
+  process.env.DATA_DIR = await mkdtemp(join(tmpdir(), "omp-config-numeric-env-"));
+  for (const name of Object.keys(numericEnvironmentFields)) process.env[name] = "7";
+
+  const config = await loadConfig();
+
+  for (const [name, key] of Object.entries(numericEnvironmentFields)) {
+    expect(config[key]).toBe(7);
+    expect(typeof config[key]).toBe("number");
+    expect(process.env[name]).toBe("7");
+  }
+});
+
+it.each(["1.5", "", "NaN", "9007199254740992"])(
+  "rejects invalid integer environment value %p with its variable name",
+  async (value) => {
+    process.env.DATA_DIR = await mkdtemp(join(tmpdir(), "omp-config-invalid-number-"));
+    process.env.MAX_ACTIVE_SESSIONS = value;
+
+    await expect(loadConfig()).rejects.toThrow("MAX_ACTIVE_SESSIONS");
+  },
+);
+
+it.each([
+  ["MAX_ACTIVE_SESSIONS", "0"],
+  ["ATTACHMENT_RETENTION_DAYS", "-1"],
+])("rejects out-of-range %s with its variable name", async (name, value) => {
+  process.env.DATA_DIR = await mkdtemp(join(tmpdir(), "omp-config-invalid-range-"));
+  process.env[name] = value;
+
+  await expect(loadConfig()).rejects.toThrow(name);
 });
 
 it("rejects startup when the environment token is missing", async () => {

@@ -110,3 +110,21 @@ it("contains exhausted Telegram send failures instead of rejecting globally", as
   await new Promise((resolve) => setImmediate(resolve));
   expect(onError).toHaveBeenCalledWith(failure);
 });
+it("omits message_thread_id for a General response", async () => {
+  const controller = new EventEmitter(); const options: unknown[] = [];
+  registerResponseForwarder(controller as never, { find: () => ({ chatId: "-1", threadId: null }) } as never,
+    { sendMessage: (_chat: string, _text: string, value: unknown) => {
+      options.push(value); return Promise.resolve({});
+    } } as never);
+  controller.emit("response", { sessionId: "general", text: "answer" });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(options).toEqual([{}]);
+});
+it("reports host-tool attachment delivery failures to the bound chat", async () => {
+  const controller = new EventEmitter(); const sent: string[] = [];
+  registerResponseForwarder(controller as never, { find: () => ({ chatId: "-1", threadId: null }) } as never,
+    { sendMessage: (_chat: string, text: string) => { sent.push(text); return Promise.resolve({}); } } as never);
+  controller.emit("attachmentDeliveryError", { sessionId: "s", error: new Error("attachment failed") });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(sent.join("")).toContain("attachment failed");
+});

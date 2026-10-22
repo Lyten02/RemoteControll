@@ -29,5 +29,5 @@ export class SessionProcessOwnership {
 
   pid(sessionId: string): number | null { return this.owned.get(sessionId)?.pid ?? null; }
   beginShutdown(): void { this.closing = true; }
-  clear(): void { this.owned.clear(); }
+  clear(sessionId?: string): void { if (sessionId) this.owned.delete(sessionId); else this.owned.clear(); }
 }

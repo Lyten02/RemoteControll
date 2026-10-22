@@ -14,23 +14,32 @@ export class CollabHost {
   private socket: CollabSocket | undefined;
   private readonly peers = new Map<number, Peer>();
   private readonly seen = new Set<string>();
-  private pollTimer?: NodeJS.Timeout;
+  private pollTimer: NodeJS.Timeout | undefined;
   private stopped = false;
   private streaming = false;
+  private readonly commands = new Set<string>();
+  private readonly commandQueue: string[] = [];
   constructor(private readonly sessionId: string, private readonly ompSessionId: string, private readonly sessionFile: string,
     private readonly cwd: string, private readonly title: string, private readonly sessions: SessionController,
     private readonly onClosed: () => void) {}
 
   async start(): Promise<CollabLinks> {
+    if (this.stopped) throw new Error("Collab host was stopped");
     const snapshot = await this.snapshot();
+    if (this.stopped) throw new Error("Collab host was stopped");
     for (const entry of snapshot.entries) this.seen.add(entry.id as string);
     this.credentials = await createCollabCredentials();
+    if (this.stopped) throw new Error("Collab host was stopped");
     const socket = new CollabSocket(this.credentials.wsUrl, this.credentials.key, {
       onFrame: (frame, peerId) => void this.handleFrame(frame, peerId),
       onControl: (message) => this.handleControl(message),
       onClose: () => { if (!this.stopped) void this.stop("relay disconnected"); },
+      onPeerError: (peerId, error) => this.handlePeerError(peerId, error),
     });
-    this.socket = socket; await socket.connect();
+    this.socket = socket;
+    try { await socket.connect(); }
+    catch (error) { if (this.socket === socket) this.socket = undefined; socket.close(); throw error; }
+    if (this.stopped) { if (this.socket === socket) this.socket = undefined; socket.close(); throw new Error("Collab host was stopped"); }
     this.pollTimer = setInterval(() => void this.replicateEntries(), 500);
     return { terminalLink: this.credentials.terminalLink, webLink: this.credentials.webLink };
   }
@@ -48,15 +57,30 @@ export class CollabHost {
   }
 
   stop(reason = "host stopped"): Promise<void> {
-    if (this.stopped) return Promise.resolve(); this.stopped = true;
-    if (this.pollTimer) clearInterval(this.pollTimer);
-    this.socket?.send({ t: "bye", reason }); this.socket?.close(); this.socket = undefined;
-    this.peers.clear(); this.onClosed();
+    const wasStopped = this.stopped; this.stopped = true;
+    if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = undefined; }
+    const socket = this.socket; this.socket = undefined;
+    if (socket) { socket.send({ t: "bye", reason }); socket.close(); }
+    this.peers.clear(); this.commands.clear(); this.commandQueue.length = 0;
+    if (!wasStopped) this.onClosed();
     return Promise.resolve();
   }
 
+  private handlePeerError(peerId: number, error: unknown): void {
+    this.error(peerId, error instanceof Error ? error.message : "bad collab frame");
+  }
+  private rememberCommand(key: string): void {
+    this.commands.add(key); this.commandQueue.push(key);
+    if (this.commandQueue.length > 500) { const old = this.commandQueue.shift(); if (old) this.commands.delete(old); }
+  }
   private async handleFrame(value: unknown, peerId: number): Promise<void> {
     if (!value || typeof value !== "object") return; const frame = value as Frame;
+    const commandId = frame.id ?? frame.nonce ?? frame.commandId;
+    if (typeof commandId === "string" || typeof commandId === "number") {
+      const key = `${peerId}:${commandId}`;
+      if (this.commands.has(key)) { this.error(peerId, "duplicate command rejected"); return; }
+      this.rememberCommand(key);
+    }
     if (frame.t === "hello") await this.welcome(frame, peerId);
     else if (frame.t === "prompt") this.prompt(frame, peerId);
     else if (frame.t === "abort") void this.abort(peerId);

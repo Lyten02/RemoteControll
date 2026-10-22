@@ -1,26 +1,41 @@
 import { EventEmitter } from "node:events";
 import type { Readable } from "node:stream";
 import { RpcFrameDecoder } from "./rpcFrameDecoder.js";
-
+import { RPC_HARD_MAX_FRAME_BYTES, RPC_HARD_MAX_REASSEMBLED_FRAME_BYTES } from "./rpcTypes.js";
 export class JsonLineReader extends EventEmitter {
   private buffer = "";
   private readonly decoder: RpcFrameDecoder;
+  private readonly configuredMaxBytes: number;
+  private readonly configuredMaxReassembledBytes: number;
   constructor(stream: Readable, private maxBytes = 1_048_576,
-    maxReassembledBytes = 67_108_864) {
+    private maxReassembledBytes = 67_108_864,
+    private readonly hardMaxFrameBytes = RPC_HARD_MAX_FRAME_BYTES,
+    private readonly hardMaxReassembledBytes = RPC_HARD_MAX_REASSEMBLED_FRAME_BYTES) {
     super();
+    this.configuredMaxBytes = maxBytes;
+    this.configuredMaxReassembledBytes = maxReassembledBytes;
     this.decoder = new RpcFrameDecoder(maxBytes, maxReassembledBytes);
     stream.setEncoding("utf8");
     stream.on("data", (chunk: string) => this.accept(chunk));
     stream.on("end", () => this.emit("end"));
     stream.on("error", (error) => this.emit("error", error));
   }
-  configureLimits(maxFrameBytes: number, maxReassembledFrameBytes: number): void {
-    if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes <= 0 ||
-      !Number.isSafeInteger(maxReassembledFrameBytes) || maxReassembledFrameBytes < maxFrameBytes) {
+  configureLimits(peerMaxFrameBytes: number, peerMaxReassembledBytes: number): void {
+    if (!Number.isSafeInteger(peerMaxFrameBytes) || peerMaxFrameBytes <= 0 ||
+      !Number.isSafeInteger(peerMaxReassembledBytes) || peerMaxReassembledBytes < peerMaxFrameBytes) {
       throw new Error("Invalid RPC transport limits");
     }
-    this.maxBytes = maxFrameBytes;
-    this.decoder.configureLimits(maxFrameBytes, maxReassembledFrameBytes);
+    const effectiveFrameBytes = Math.min(this.hardMaxFrameBytes, this.configuredMaxBytes, peerMaxFrameBytes);
+    const effectiveReassembledBytes = Math.min(this.hardMaxReassembledBytes, this.configuredMaxReassembledBytes, peerMaxReassembledBytes);
+    if (effectiveReassembledBytes < effectiveFrameBytes) {
+      throw new Error("Invalid RPC transport limits");
+    }
+    this.maxBytes = effectiveFrameBytes;
+    this.maxReassembledBytes = effectiveReassembledBytes;
+    this.decoder.configureLimits(effectiveFrameBytes, effectiveReassembledBytes);
+  }
+  getLimits(): { maxFrameBytes: number; maxReassembledFrameBytes: number } {
+    return { maxFrameBytes: this.maxBytes, maxReassembledFrameBytes: this.maxReassembledBytes };
   }
   private accept(chunk: string): void {
     this.buffer += chunk;

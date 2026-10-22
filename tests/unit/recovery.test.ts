@@ -48,3 +48,11 @@ it("does not signal ownership assigned to a different session", async () => {
   expect(test.states.at(-1)).toEqual(["session", "resumable", null,
     "Persisted process owner does not match its session"]);
 });
+
+it("retains process identity and rejects when orphan termination fails", async () => {
+  const test = setup(base);
+  test.terminate.mockReturnValueOnce(Promise.reject(new Error("access denied")));
+  await expect(reconcileSessions(test.repository as never, "new-daemon", test.processes, 25))
+    .rejects.toThrow("Failed to stop owned orphan processes during recovery");
+  expect(test.states.at(-1)).toEqual(["session", "failed", 42, "Failed to stop owned orphan: access denied"]);
+});

@@ -39,3 +39,36 @@ it("runs OMP models, usage, and stats diagnostics", async () => {
     ["omp-bin", ["stats", "--json"]],
   ]);
 });
+
+it("checks OMP updates using update --check and reports up-to-date status", async () => {
+  const run = jest.fn(() => Promise.resolve("Current version: 18.1.11\n✔ Already up to date"));
+  const commands = new DiagnosticCommands(config, {} as never, {} as never,
+    { export: jest.fn() } as never, run);
+  const result = await commands.update();
+  expect(run).toHaveBeenCalledWith("omp-bin", ["update", "--check"]);
+  expect(result.text).toContain("Текущая версия: <b>18.1.11</b>");
+  expect(result.text).toContain("Установлена актуальная версия OMP.");
+});
+
+it("handles update available notification from OMP CLI", async () => {
+  const run = jest.fn(() => Promise.resolve("Current version: 18.1.11\nUpdate available: 18.2.0"));
+  const commands = new DiagnosticCommands(config, {} as never, {} as never,
+    { export: jest.fn() } as never, run);
+  const result = await commands.update();
+  expect(result.text).toContain("Доступно обновление OMP:");
+  expect(result.text).toContain("18.2.0");
+});
+
+it("distinguishes unknown option errors and network errors in update check", async () => {
+  const incompatibleRun = jest.fn(() => Promise.reject(new Error("error: Unknown option '--json'")));
+  const commands1 = new DiagnosticCommands(config, {} as never, {} as never,
+    { export: jest.fn() } as never, incompatibleRun);
+  const result1 = await commands1.update();
+  expect(result1.text).toContain("не поддерживается установленной версией OMP");
+
+  const networkRun = jest.fn(() => Promise.reject(new Error("fetch failed: ETIMEDOUT")));
+  const commands2 = new DiagnosticCommands(config, {} as never, {} as never,
+    { export: jest.fn() } as never, networkRun);
+  const result2 = await commands2.update();
+  expect(result2.text).toContain("ошибки сети или лимита запросов");
+});

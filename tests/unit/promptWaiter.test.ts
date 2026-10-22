@@ -1,5 +1,7 @@
 import { PassThrough } from "node:stream";
 import { RpcClient } from "../../src/omp/rpcClient.js";
+import { JsonLineReader } from "../../src/omp/framing.js";
+import { connectRpcReader } from "../../src/omp/rpcAdapter.js";
 import { waitForPromptCompletion } from "../../src/omp/promptWaiter.js";
 
 it("waits until agent_end", async () => {
@@ -26,4 +28,19 @@ it("can cancel without leaving an event listener", () => {
   const client = new RpcClient(new PassThrough()); const before = client.listenerCount("event");
   const waiter = waitForPromptCompletion(client, 1_000); expect(client.listenerCount("event")).toBe(before + 1);
   waiter.cancel(); expect(client.listenerCount("event")).toBe(before);
+});
+it("rejects promptly when the RPC transport terminates", async () => {
+  const client = new RpcClient(new PassThrough());
+  const waiter = waitForPromptCompletion(client, 60_000);
+  client.fail(new Error("OMP child process exited with code 17"));
+  await expect(waiter.promise).rejects.toThrow("exited with code 17");
+  expect(client.listenerCount("event")).toBe(0);
+  expect(client.listenerCount("transportError")).toBe(0);
+});
+it("fails pending and future commands when RPC stdout reaches EOF", async () => {
+  const input = new PassThrough(); const output = new PassThrough();
+  const client = new RpcClient(input, 60_000); connectRpcReader(new JsonLineReader(output), client);
+  const pending = client.command("prompt"); output.end();
+  await expect(pending).rejects.toThrow("transport EOF");
+  await expect(client.command("abort")).rejects.toThrow("transport EOF");
 });

@@ -4,7 +4,8 @@ import type { SessionController } from "../application/sessionController.js";
 import type { SessionRepository } from "../persistence/sessions.js";
 import { telegramMarkdownChunks, telegramPlainTextChunks } from "./telegramMarkdown.js";
 
-interface SessionResponse { sessionId: string; text?: string; error?: unknown; statistics?: TurnStatistics }
+interface SessionResponse { sessionId: string; text?: string; error?: unknown; statistics?: TurnStatistics;
+  attachmentFailure?: boolean }
 const integer = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
 const decimal = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
@@ -75,6 +76,8 @@ export function registerResponseForwarder(controller: SessionController, session
   const deliver = (event: SessionResponse): void => { void forward(event, sessions, api).catch(onError); };
   controller.on("response", deliver);
   controller.on("responseError", deliver);
+  controller.on("attachmentDeliveryError", (event: SessionResponse) =>
+    deliver({ ...event, attachmentFailure: true }));
 }
 
 function errorDetails(error: unknown, seen = new Set<object>()): string {
@@ -109,10 +112,11 @@ function errorDetails(error: unknown, seen = new Set<object>()): string {
 
 async function forward(event: SessionResponse, sessions: SessionRepository, api: Api): Promise<void> {
   const row = sessions.find(event.sessionId); if (!row) return;
+  const topic = row.threadId === null ? {} : { message_thread_id: row.threadId };
   if ("error" in event) {
-    const text = `Ошибка OMP\n\n${errorDetails(event.error)}`;
+    const text = `${event.attachmentFailure ? "Не удалось отправить вложение" : "Ошибка OMP"}\n\n${errorDetails(event.error)}`;
     for (const chunk of telegramPlainTextChunks(text)) {
-      await api.sendMessage(row.chatId, chunk, { message_thread_id: row.threadId });
+      await api.sendMessage(row.chatId, chunk, topic);
     }
     return;
   }
@@ -120,7 +124,7 @@ async function forward(event: SessionResponse, sessions: SessionRepository, api:
   const finalText = withStatistics(text || "Агент завершил обработку без текстового ответа.", event.statistics);
   for (const chunk of telegramMarkdownChunks(finalText)) {
     await api.sendMessage(row.chatId, chunk.text, {
-      message_thread_id: row.threadId,
+      ...topic,
       ...(chunk.entities.length ? { entities: chunk.entities } : {}),
     });
   }

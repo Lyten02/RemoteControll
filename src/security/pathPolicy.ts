@@ -1,4 +1,4 @@
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 
 function contains(root: string, candidate: string): boolean {
@@ -17,6 +17,27 @@ export async function resolveAllowedExistingPath(
   const candidate = await realpath(resolve(input));
   const allowed = await canonicalRoots(roots);
   if (!allowed.some((root) => contains(root, candidate))) throw new Error("Path is outside configured roots");
+  return candidate;
+}
+
+export async function resolveAllowedExistingDirectory(
+  input: string,
+  roots?: readonly string[],
+): Promise<string> {
+  if (!roots || roots.length === 0) {
+    try {
+      const candidate = await realpath(resolve(input));
+      const fileStat = await stat(candidate);
+      if (!fileStat.isDirectory()) throw new Error("Path is not a directory");
+      return candidate;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return input;
+      throw error;
+    }
+  }
+  const candidate = await resolveAllowedExistingPath(input, roots);
+  const fileStat = await stat(candidate);
+  if (!fileStat.isDirectory()) throw new Error("Path is not a directory");
   return candidate;
 }
 

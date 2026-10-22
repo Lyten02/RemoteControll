@@ -26,7 +26,7 @@ export class AgentSettingsRouter {
       () => this.settings.selectRole(BigInt(context.chat!.id), threadId(context), context.match[1]!)));
   }
   private async render(context: Context, load: () => Promise<UiCard>): Promise<void> {
-    await context.answerCallbackQuery();
+    await context.answerCallbackQuery().catch(() => undefined);
     try {
       const item = await load();
       await context.editMessageText(item.text, replyOptions(item)).catch((error: unknown) => {

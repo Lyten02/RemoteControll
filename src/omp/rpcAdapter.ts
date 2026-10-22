@@ -7,17 +7,39 @@ import { rpcFrame } from "./rpcTypes.js";
 import { OmpSupervisor, waitForReady } from "./supervisor.js";
 import { waitForPromptCompletion } from "./promptWaiter.js";
 import { hostToolCall, telegramHostTool, type HostToolHandler } from "./telegramHostTool.js";
+import type { JsonLineReader } from "./framing.js";
+export class OmpChildExitError extends Error {
+  constructor(readonly code: number | null, readonly signal: NodeJS.Signals | null) {
+    super(`OMP child process exited${code === null ? "" : ` with code ${code}`}${signal ? ` (${signal})` : ""}`);
+    this.name = "OmpChildExitError";
+  }
+}
+export class OmpRpcEofError extends Error {
+  constructor() { super("OMP RPC transport EOF"); this.name = "OmpRpcEofError"; }
+}
+export function connectRpcReader(reader: JsonLineReader, client: RpcClient): void {
+  reader.on("frame", (frame: unknown) => client.accept(rpcFrame.parse(frame)));
+  reader.on("error", (error) => client.fail(error as Error));
+  reader.once("end", () => client.fail(new OmpRpcEofError()));
+}
+
 
 export class RpcOmpAdapter extends EventEmitter implements OmpSessionPort {
   private client: RpcClient | undefined;
   private hostToolHandler?: HostToolHandler;
   private processHandler?: ProcessLifecycleHandler;
-  constructor(private readonly executable: string, private readonly supervisor = new OmpSupervisor(),
-    private readonly inactivityTimeoutMs = 30 * 60_000) {
+  private readonly supervisor: OmpSupervisor;
+  constructor(private readonly executable: string, supervisor?: OmpSupervisor,
+    private readonly inactivityTimeoutMs = 30 * 60_000, validateCwd?: import("./supervisor.js").CwdValidator) {
     super();
-    supervisor.on("exit", (event) => this.emit("lifecycle", { type: "exit", ...event }));
-    supervisor.on("stderr", (text) => this.emit("errorOutput", text));
-    supervisor.on("processError", (error: Error) => {
+    this.supervisor = supervisor ?? new OmpSupervisor(validateCwd);
+    this.supervisor.on("exit", (event: { code: number | null; signal: NodeJS.Signals | null }) => {
+      const error = new OmpChildExitError(event.code, event.signal);
+      this.client?.fail(error);
+      this.emit("lifecycle", { type: "exit", ...event });
+    });
+    this.supervisor.on("stderr", (text) => this.emit("errorOutput", text));
+    this.supervisor.on("processError", (error: Error) => {
       this.client?.fail(error); this.emit("errorOutput", error.message);
     });
   }
@@ -32,8 +54,7 @@ export class RpcOmpAdapter extends EventEmitter implements OmpSessionPort {
     reader.configureLimits(ready.maxFrameBytes, ready.maxReassembledFrameBytes);
     const client = new RpcClient(child.stdin);
     this.client = client;
-    reader.on("frame", (frame: unknown) => client.accept(rpcFrame.parse(frame)));
-    reader.on("error", (error) => client.fail(error as Error));
+    connectRpcReader(reader, client);
     client.on("event", (event) => { this.emit("event", event); void this.handleHostTool(event); });
     client.on("transportError", (error: Error) => this.emit("errorOutput", error.message));
     const negotiated = await client.command("negotiate_protocol", { protocolVersion: 2 });
